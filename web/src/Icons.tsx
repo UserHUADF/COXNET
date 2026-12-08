@@ -89,6 +89,17 @@ export function BellIcon(props: IconProps) {
   )
 }
 
+export function MeteorIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="16.5" cy="7.5" r="2.5" />
+      <path d="M14.6 9.4 5 19" />
+      <path d="M12.5 6.5 7 12" />
+      <path d="M17.5 11.5 12 17" />
+    </Icon>
+  )
+}
+
 export function SunIcon(props: IconProps) {
   return (
     <Icon {...props}>

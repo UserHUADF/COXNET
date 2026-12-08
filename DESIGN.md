@@ -69,11 +69,11 @@
 
 1. **Three-Pane App Shell (`100dvh` viewport)**
    - **Left Sidebar (`272px`, collapsible, celadon→sky vertical wash)**: Brand mark, primary "+ 新建项目" CTA, Active/Archived segmented scope switcher, instant search bar, compact project list with template tags & active selection state, and pinned bottom System Utilities rail (`模型连接` / `计算节点` / `工作区备份` / `本机组件`).
-   - **Top Bar (`56px` sticky, frosted translucent glass)**: Sidebar toggle, dynamic breadcrumb (`工作台 / 项目名`), quick theme switch, `中/EN` language toggle, AI Copilot split-pane toggle (when inside a project), and Notification popover button with live unread dot.
+   - **Top Bar (`56px` sticky, frosted translucent glass)**: Decorative multi-colour meteor shower canvas behind the controls (palette `--meteor-palette`: sky / celadon / periwinkle / jade / wisteria; `pointer-events: none`, `aria-hidden`, fades out ~4.5rem below the bar, pauses on hidden tabs, hidden under `prefers-reduced-motion`, toggled by the topbar meteor button and persisted in `localStorage`), Sidebar toggle, dynamic breadcrumb (`工作台 / 项目名`), quick theme switch, `中/EN` language toggle, AI Copilot split-pane toggle (when inside a project), and Notification popover button with live unread dot.
    - **Center Main Stage (fluid, `max-width: 1200px` centered inside scroll container)**:
      - **Home / Create Mode**: Gradient hero header + pill segmented tabs + visual 21-template categorized gallery + streamlined creation card + tab switch for "对话草稿建项" & "导入项目归档 ZIP".
      - **System Utility View / Drawer**: Clicking any bottom sidebar utility opens a focused, uncluttered system settings panel with instant return to current project.
-     - **Project Workspace Mode**: Compact project header strip with a soft sky wash (title, status badge, template tag, revision, quick meta) + pill-style domain tab bar (wraps on desktop, horizontally scrolls on phones) (`总览与记忆` · `自动工作流` · `稿件与排版` · `资料与文献` · `实验与市调` · `图表与成果` · `对话协同` · `项目设置`).
+     - **Project Workspace Mode**: Compact project header strip with a soft sky wash (title, status badge, template tag, revision, quick meta) + pill-style domain tab bar (wraps on desktop, horizontally scrolls on phones; with the copilot docked only the active tab keeps its icon so all 8 tabs fit on one row) (`总览与记忆` · `自动工作流` · `稿件与排版` · `资料与文献` · `实验与市调` · `图表与成果` · `对话协同` · `项目设置`).
    - **Right AI Copilot Split Pane (`400px–440px`, optional dock on ≥1200px)**: Keeps `Conversation` live alongside manuscripts, materials, or workflows; becomes an overlay drawer below 78rem and a full-height sheet with its own close button on phones, without losing conversation state. The pane body keeps extra bottom room so the composer never sits under the floating page assistant.
 
 ## Motion

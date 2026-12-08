@@ -16,6 +16,7 @@ import { ProjectDetails } from './ProjectDetails'
 import type { ProjectDomainTab } from './ProjectDetails'
 import { ProjectDraftPanel } from './ProjectDraftPanel'
 import { ProjectList, useProjectList } from './ProjectList'
+import { MeteorEffect } from './MeteorEffect'
 import { listProjectTemplates } from './projectTemplates'
 import type { ProjectTemplate } from './projectTemplates'
 import { errorMessage } from './projects'
@@ -307,6 +308,7 @@ function Workbench() {
         {/* Main Right Column: Topbar + Stage */}
         <div className="app-main-col">
           <header className="app-topbar">
+            <MeteorEffect enabled={preferences.meteors} />
             <div className="topbar-left">
               <button
                 className="icon-btn"
@@ -348,6 +350,8 @@ function Workbench() {
                 chooseTheme={preferences.chooseTheme}
                 language={preferences.language}
                 chooseLanguage={preferences.chooseLanguage}
+                meteors={preferences.meteors}
+                toggleMeteors={preferences.toggleMeteors}
               />
               <Notifications hrefFor={projectUrl} onOpen={followProjectLink} onNavigate={navigate} language={locale} />
             </div>

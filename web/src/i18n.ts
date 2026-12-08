@@ -20,6 +20,8 @@ const zhMessages = {
   'prefs.language': '界面语言',
   'prefs.showProjects': '展开项目列表',
   'prefs.hideProjects': '收起项目列表',
+  'prefs.meteorOn': '开启顶部流星特效',
+  'prefs.meteorOff': '关闭顶部流星特效',
 
   // Notifications
   'notifications.title': '通知',
@@ -204,6 +206,8 @@ const enMessages: Record<I18nKey, string> = {
   'prefs.language': 'Language',
   'prefs.showProjects': 'Show Projects',
   'prefs.hideProjects': 'Hide Projects',
+  'prefs.meteorOn': 'Turn on top meteor effect',
+  'prefs.meteorOff': 'Turn off top meteor effect',
 
   // Notifications
   'notifications.title': 'Notifications',
