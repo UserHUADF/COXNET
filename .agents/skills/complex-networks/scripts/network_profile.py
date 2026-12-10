@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency Complex Networks edge-list profiler for COXNET.
+"""Zero-dependency Complex Networks edge-list profiler for Provena.
 
 Computes reproducible SHA-256-pinned network metadata from .csv/.tsv/.edgelist files:
   - Raw file SHA-256 digest & line count
