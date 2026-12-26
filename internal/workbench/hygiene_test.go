@@ -89,7 +89,7 @@ func TestRepositoryHygieneAndTemplateContracts(t *testing.T) {
 	})
 
 	t.Run("ProjectTemplatesAndPromptContracts", func(t *testing.T) {
-		const wantTemplateCount = 21
+		const wantTemplateCount = 22
 		if len(projectTemplates) != wantTemplateCount {
 			t.Fatalf("expected %d project templates, got %d", wantTemplateCount, len(projectTemplates))
 		}
@@ -139,8 +139,8 @@ func TestRepositoryHygieneAndTemplateContracts(t *testing.T) {
 				}
 			}
 		}
-		if workflowTemplateCount != 17 {
-			t.Fatalf("expected 17 workflow templates, got %d", workflowTemplateCount)
+		if workflowTemplateCount != 18 {
+			t.Fatalf("expected 18 workflow templates, got %d", workflowTemplateCount)
 		}
 
 		// Verify all prompt files under internal/workbench/prompts/*.md are readable, non-empty, valid UTF-8.

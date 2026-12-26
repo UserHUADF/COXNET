@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { t, useLocale } from './i18n'
+import { t, templateLabel, useLocale, workflowStepTitle } from './i18n'
 import { templates } from './projects'
 import type { CreateProjectReviewOptions, TemplateId } from './projects'
 import type { ProjectTemplate, TemplateDefaults } from './projectTemplates'
@@ -29,6 +29,7 @@ type TemplateCategory = 'all' | 'research' | 'academic' | 'data' | 'special'
 const categoryMap: Record<TemplateId, Exclude<TemplateCategory, 'all'>> = {
   freeform: 'research',
   full_research: 'research',
+  complex_network: 'research',
   topic: 'research',
   literature_review: 'research',
   paper: 'research',
@@ -100,6 +101,12 @@ export function normalizeReviewDraft(draft: ReviewDraftOptions): CreateProjectRe
   return { maxRounds, targetScore, reviewPrompt }
 }
 
+function templateSummary(template: ProjectTemplate, english: boolean) {
+  return english && template.id === 'complex_network'
+    ? 'Profile an edge list, design experiments, compare baselines, draft sections, review the evidence and revise the full paper.'
+    : template.summary
+}
+
 function TemplateSpecification({
   template,
   summaryId,
@@ -113,7 +120,8 @@ function TemplateSpecification({
   reviewDraft?: ReviewDraftOptions
   onReviewDraftChange?: (next: ReviewDraftOptions) => void
 }) {
-  const { revision, summary, deliverables, steps } = template
+  const locale = useLocale()
+  const { revision, deliverables, steps } = template
   const editableReview = template.id === 'automatic_review' && !!reviewDraft && !!onReviewDraftChange
   const settings = defaultSettings(template.defaults)
   const delivery = deliverables.length > 0 && <p className="workflow-note">交付物 · <bdi>{deliverables.join('、')}</bdi></p>
@@ -124,7 +132,7 @@ function TemplateSpecification({
   const defaultPrompt = template.defaults.reviewPrompt ?? ''
   return (
     <div style={{ display: 'grid', gap: '0.5rem' }}>
-      <p id={summaryId} className="workflow-note" dir="auto">{summary}</p>
+      <p id={summaryId} className="workflow-note" dir="auto">{templateSummary(template, locale === 'en')}</p>
       {steps.length === 0 && delivery}
       {steps.length === 0 && settings.length === 0 && !editableReview ? (
         <p className="workflow-note">修订 <bdi>{revision}</bdi></p>
@@ -143,7 +151,7 @@ function TemplateSpecification({
                     step.requiresModel ? '生成需要模型' : '无需模型',
                   ].filter(Boolean)
                   return <li key={step.key}>
-                    <div className="workflow-step-heading"><strong dir="auto">{step.title}</strong></div>
+                    <div className="workflow-step-heading"><strong dir="auto">{workflowStepTitle(locale, step.title)}</strong></div>
                     <p className="workflow-note">{attributes.join(' · ')}</p>
                   </li>
                 })}
@@ -296,10 +304,10 @@ export function ProjectTemplatePicker({ id, items, value, disabled, onChange, re
                 onClick={() => onChange(item.id)}
               >
                 <div className="template-card-top">
-                  <span className="template-card-title">{item.label}</span>
+                  <span className="template-card-title">{locale === 'en' ? templateLabel(locale, item.id) : item.label}</span>
                   <span className={`badge ${active ? 'badge-primary' : ''}`}>{badgeText}</span>
                 </div>
-                <span className="template-card-desc" dir="auto">{item.summary}</span>
+                <span className="template-card-desc" dir="auto">{templateSummary(item, locale === 'en')}</span>
               </button>
             )
           })}

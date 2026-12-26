@@ -968,6 +968,7 @@ func renderMarkdownToLatex(doc WorkspaceDocument, preset, bibContent string, res
 	title := strings.TrimSuffix(path.Base(doc.Path), path.Ext(doc.Path))
 	titleLine := 1
 	hasExplicitTOC := false
+	hasCode := false
 	sectionCount := 0
 	{
 		var scanFence byte
@@ -978,6 +979,7 @@ func renderMarkdownToLatex(doc WorkspaceDocument, preset, bibContent string, res
 			trimmed := strings.TrimSpace(raw)
 			if marker, length, rest, ok := fenceLine(trimmed); ok {
 				if scanFenceLen == 0 {
+					hasCode = true
 					scanFence, scanFenceLen = marker, length
 				} else if marker == scanFence && length >= scanFenceLen && strings.TrimSpace(rest) == "" {
 					scanFence, scanFenceLen = 0, 0
@@ -1051,9 +1053,16 @@ func renderMarkdownToLatex(doc WorkspaceDocument, preset, bibContent string, res
 	emit(1, `\usepackage{amsmath,amssymb}`)
 	emit(1, `\usepackage{booktabs}`)
 	emit(1, `\usepackage{graphicx}`)
-	emit(1, `\usepackage{listings}`)
+	if hasCode {
+		emit(1, `\IfFileExists{listings.sty}{`)
+		emit(1, `  \usepackage{listings}`)
+		emit(1, `  \lstset{basicstyle=\ttfamily\small,breaklines=true,frame=single}`)
+		emit(1, `}{`)
+		emit(1, `  \usepackage{verbatim}`)
+		emit(1, `  \newenvironment{lstlisting}{\small\verbatim}{\endverbatim}`)
+		emit(1, `}`)
+	}
 	emit(1, `\usepackage{hyperref}`)
-	emit(1, `\lstset{basicstyle=\ttfamily\small,breaklines=true,frame=single}`)
 	emit(titleLine, fmt.Sprintf(`\title{%s}`, formatLatexInline(title)))
 	emit(titleLine, `\author{}`)
 	emit(titleLine, `\date{}`)

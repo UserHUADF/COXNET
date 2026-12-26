@@ -84,15 +84,6 @@ func (d *dynamicHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.ServeHTTP(w, r)
 }
 
-func sameModelOrigin(a, b string) bool {
-	ua, errA := inference.ValidateBaseURL(a)
-	ub, errB := inference.ValidateBaseURL(b)
-	if errA != nil || errB != nil {
-		return false
-	}
-	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
-}
-
 func (d *dynamicHandler) updateModelConfig(input ModelConfigInput) (modelConnectionInfo, int, string, string) {
 	baseURL := strings.TrimSpace(input.BaseURL)
 	modelName := strings.TrimSpace(input.Model)
@@ -111,7 +102,7 @@ func (d *dynamicHandler) updateModelConfig(input ModelConfigInput) (modelConnect
 	clearing := baseURL == "" && modelName == "" && rawKey == "" && !input.KeepAPIKey
 	apiKey := rawKey
 	if !clearing && input.KeepAPIKey && apiKey == "" {
-		if d.apiKey != "" && !sameModelOrigin(baseURL, d.config.ModelBaseURL) {
+		if d.apiKey != "" && !inference.SameModelOrigin(baseURL, d.config.ModelBaseURL) {
 			d.mu.Unlock()
 			return modelConnectionInfo{}, http.StatusBadRequest, "INVALID_INPUT", "接口地址已更换，为防止泄露原密钥，请重新填写新服务商的 API 密钥。"
 		}
@@ -151,6 +142,7 @@ func (d *dynamicHandler) updateModelConfig(input ModelConfigInput) (modelConnect
 	setOrUnsetEnv("RESEARCH_MODEL_API_KEY", apiKey)
 	setOrUnsetEnv("RESEARCH_MODEL_NAME", modelName)
 	setOrUnsetEnv("RESEARCH_MODEL_REASONING_EFFORT", effort)
+	_ = d.store.SyncLegacyEnvToCCSwitch(context.Background(), baseURL, apiKey, modelName)
 
 	nextConfig := d.config
 	nextConfig.Model = nextModel
@@ -208,7 +200,7 @@ func (d *dynamicHandler) discoverModels(ctx context.Context, input ModelDiscover
 
 	apiKey := rawKey
 	if apiKey == "" && input.KeepAPIKey && savedAPIKey != "" {
-		if !sameModelOrigin(baseURL, savedBaseURL) {
+		if !inference.SameModelOrigin(baseURL, savedBaseURL) {
 			return ModelDiscoverResult{}, http.StatusBadRequest, "INVALID_INPUT", "接口地址已更换，为防止泄露原密钥，请重新填写新服务商的 API 密钥后再探测。"
 		}
 		apiKey = savedAPIKey

@@ -127,6 +127,7 @@ function Workbench() {
   const [projectLaunch, setProjectLaunch] = useState<(CreateProjectLaunchOptions & { projectId: string }) | undefined>()
   const [catalog, setCatalog] = useState<Catalog>({ kind: 'loading' })
   const [systemSection, setSystemSection] = useState<SystemSection | null>(null)
+  const [modelRevision, setModelRevision] = useState(0)
   const [createTab, setCreateTab] = useState<CreateModeTab>('form')
   const [copilotOpen, setCopilotOpen] = useState<boolean>(readCopilotDefault)
   const [requestedTab, setRequestedTab] = useState<{ tab: ProjectDomainTab; seq: number } | undefined>()
@@ -393,7 +394,7 @@ function Workbench() {
                 </button>
               </header>
               <div className="system-sections">
-                <ModelConnection />
+                <ModelConnection revision={modelRevision} onChanged={() => setModelRevision((value) => value + 1)} />
                 <ComputeNode />
                 <WorkspaceBackup />
                 <WorkspaceComponents />
@@ -451,6 +452,7 @@ function Workbench() {
                 <ProjectDetails
                   key={selectedId}
                   projectId={selectedId}
+                  modelRevision={modelRevision}
                   launch={projectLaunch?.projectId === selectedId ? projectLaunch : undefined}
                   taskLink={target?.taskId ? target : undefined}
                   workflowRunLink={target?.workflowRunId ? target : undefined}

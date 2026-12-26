@@ -99,6 +99,9 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 	if isPatentWorkflow(key) {
 		return s.generatePatentStep(ctx, model, project, task, key, input, options)
 	}
+	if key == networkPaperWorkflow {
+		return s.generateNetworkPaperStep(ctx, model, project.ProjectID, task, stages, input, evidence, options)
+	}
 	if isExpandedWorkflow(key) {
 		return s.generateExpandedWorkflowStep(ctx, model, project, task, key, input, evidence, options)
 	}
@@ -158,8 +161,8 @@ func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Cli
 
 // ResumeQueuedTasks starts the persisted work that had not begun at shutdown.
 func (s *Store) ResumeQueuedTasks(ctx context.Context, model *inference.Client) error {
-	anyReady := model != nil || s.AnyExecutorConfigured(ctx, "")
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT project_id FROM tasks WHERE status = 'QUEUED' AND (? OR `+tasksWithoutModel+`)`, anyReady)
+	// Each worker resolves its own project overrides before claiming any tasks.
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT project_id FROM tasks WHERE status = 'QUEUED'`)
 	if err != nil {
 		return err
 	}

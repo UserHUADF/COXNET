@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"research-agent/internal/inference"
 )
 
 var (
@@ -15,6 +17,7 @@ var (
 	ErrInvalidAppType     = errors.New("不支持的 CC-Switch 应用类型（仅支持 claude 或 codex）")
 	ErrInvalidProfileID   = errors.New("档案编号仅允许字母、数字、连字符与下划线（1-64 字符）")
 	ErrProfileNoAuth      = errors.New("所选 CC-Switch 档案尚未配置 API 密钥或官方登录态凭据")
+	ErrProfileReadOnly    = errors.New("当前档案只读，请切换到隔离库并使用可编辑的档案")
 )
 
 var profileIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -32,6 +35,7 @@ type Profile struct {
 	ModelProvider string   `json:"modelProvider,omitempty"`
 	HasAPIKey     bool     `json:"hasApiKey"`
 	Configured    bool     `json:"configured"`
+	ReadOnly      bool     `json:"readOnly,omitempty"`
 	IsCurrent     bool     `json:"isCurrent"`
 	WebsiteURL    string   `json:"websiteUrl,omitempty"`
 	Notes         string   `json:"notes,omitempty"`
@@ -215,10 +219,8 @@ func hasCodexOfficialCredentials(hostHome string) bool {
 }
 
 func isLoopbackURL(raw string) bool {
-	lower := strings.ToLower(strings.TrimSpace(raw))
-	return strings.HasPrefix(lower, "http://127.0.0.1") ||
-		strings.HasPrefix(lower, "http://localhost") ||
-		strings.HasPrefix(lower, "http://[::1]")
+	base, err := inference.ValidateBaseURL(raw)
+	return err == nil && base.Scheme == "http"
 }
 
 type codexTOMLSummary struct {
@@ -370,6 +372,9 @@ func buildSettingsConfig(input UpsertProfileInput, existing *ResolvedProfile) (s
 
 	apiKey := strings.TrimSpace(input.APIKey)
 	if apiKey == "" && input.KeepAPIKey && existing != nil {
+		if existing.HasAPIKey && strings.TrimSpace(input.BaseURL) != "" && !inference.SameModelOrigin(input.BaseURL, existing.BaseURL) {
+			return "", "", errors.New("接口地址已更换，请重新填写新服务商的 API 密钥")
+		}
 		apiKey = existing.APIKey
 	}
 
@@ -425,7 +430,7 @@ func buildSettingsConfig(input UpsertProfileInput, existing *ResolvedProfile) (s
 			model = "gpt-5.2"
 		}
 		if authMode == AuthModeOfficialLogin {
-			if _, ok := root["auth"]; !ok {
+			if existing == nil || existing.AuthMode != AuthModeOfficialLogin {
 				root["auth"] = map[string]any{}
 			}
 			root["config"] = fmt.Sprintf("model = %s\n", quoteTOML(model))

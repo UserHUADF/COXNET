@@ -62,7 +62,9 @@ type Manager struct {
 	hostDBPath  string
 	bundledDB   *sql.DB
 
+	writeMu     sync.Mutex // Serialize profile changes with database switches.
 	mu          sync.RWMutex
+	legacy      *ResolvedProfile
 	activeMode  string
 	cachedMtime time.Time
 	cachedPath  string
@@ -214,14 +216,22 @@ func (m *Manager) reloadIfNeeded(ctx context.Context, force bool) ([]ResolvedPro
 	var err error
 	if activePath == m.bundledPath {
 		loaded, err = loadProfilesFromDB(ctx, m.bundledDB, m.hostHome)
-	} else {
-		roDB, openErr := sql.Open("sqlite", sqliteURI(activePath, "mode=ro&_pragma=busy_timeout(3000)&_pragma=trusted_schema(OFF)"))
-		if openErr != nil {
-			return nil, fmt.Errorf("open host cc-switch db: %w", openErr)
+		// Older versions persisted this compatibility row. Only the current
+		// process can supply the credentials for an environment binding.
+		loaded = slices.DeleteFunc(loaded, func(p ResolvedProfile) bool {
+			return p.AppType == AppCodex && p.ID == LegacyEnvProfileID && p.Category == "legacy_env"
+		})
+		if m.legacy != nil && !slices.ContainsFunc(loaded, func(p ResolvedProfile) bool {
+			return p.AppType == AppCodex && p.ID == LegacyEnvProfileID
+		}) {
+			legacy := *m.legacy
+			legacy.IsCurrent = !slices.ContainsFunc(loaded, func(p ResolvedProfile) bool {
+				return p.AppType == AppCodex && p.IsCurrent && p.Configured
+			})
+			loaded = append(loaded, legacy)
 		}
-		roDB.SetMaxOpenConns(1)
-		loaded, err = loadProfilesFromDB(ctx, roDB, m.hostHome)
-		_ = roDB.Close()
+	} else {
+		loaded, err = m.loadHostProfiles(ctx)
 	}
 	if err != nil {
 		return nil, err
@@ -230,6 +240,16 @@ func (m *Manager) reloadIfNeeded(ctx context.Context, force bool) ([]ResolvedPro
 	m.cachedPath = activePath
 	m.cachedMtime = mtime
 	return slices.Clone(m.cache), nil
+}
+
+func (m *Manager) loadHostProfiles(ctx context.Context) ([]ResolvedProfile, error) {
+	db, err := sql.Open("sqlite", sqliteURI(m.hostDBPath, "mode=ro&_pragma=busy_timeout(3000)&_pragma=trusted_schema(OFF)"))
+	if err != nil {
+		return nil, fmt.Errorf("open host cc-switch db: %w", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	return loadProfilesFromDB(ctx, db, m.hostHome)
 }
 
 func loadProfilesFromDB(ctx context.Context, db *sql.DB, hostHome string) ([]ResolvedProfile, error) {
@@ -373,10 +393,15 @@ func (m *Manager) ResolveCredentials(ctx context.Context, appType, profileID str
 }
 
 func (m *Manager) SetUseHostDB(ctx context.Context, share bool) (StatusReport, error) {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
 	mode := modeBundled
 	if share {
 		if !m.hostDBExists() {
 			return StatusReport{}, errors.New("未检测到宿主机 ~/.cc-switch/cc-switch.db")
+		}
+		if _, err := m.loadHostProfiles(ctx); err != nil {
+			return StatusReport{}, fmt.Errorf("read host cc-switch profiles: %w", err)
 		}
 		mode = modeSharedHost
 	}
@@ -389,6 +414,13 @@ func (m *Manager) SetUseHostDB(ctx context.Context, share bool) (StatusReport, e
 	m.cache = nil
 	m.mu.Unlock()
 	return m.Status(ctx)
+}
+
+func (m *Manager) profileReadOnly(appType, profileID string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return (m.activeMode == modeSharedHost && m.hostDBExists()) ||
+		(m.legacy != nil && appType == AppCodex && profileID == LegacyEnvProfileID)
 }
 
 func (m *Manager) UpsertProfile(ctx context.Context, input UpsertProfileInput) (Profile, error) {
@@ -408,11 +440,10 @@ func (m *Manager) UpsertProfile(ctx context.Context, input UpsertProfileInput) (
 		return Profile{}, errors.New("档案配置项不能包含控制字符或换行符")
 	}
 
-	m.mu.RLock()
-	inSharedHost := m.activeMode == modeSharedHost && m.hostDBExists()
-	m.mu.RUnlock()
-	if inSharedHost {
-		return Profile{}, errors.New("当前处于共享宿主机只读数据库模式，请先切换为内建数据库模式后再编辑档案")
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	if m.profileReadOnly(input.AppType, input.ID) {
+		return Profile{}, ErrProfileReadOnly
 	}
 
 	var existingPtr *ResolvedProfile
@@ -495,6 +526,11 @@ func (m *Manager) DeleteProfile(ctx context.Context, appType, profileID string) 
 	if !ValidProfileID(profileID) {
 		return ErrInvalidProfileID
 	}
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	if m.profileReadOnly(appType, profileID) {
+		return ErrProfileReadOnly
+	}
 	res, err := m.bundledDB.ExecContext(ctx, `DELETE FROM providers WHERE id = ? AND app_type = ?`, profileID, appType)
 	if err != nil {
 		return err
@@ -510,45 +546,47 @@ func (m *Manager) DeleteProfile(ctx context.Context, appType, profileID string) 
 	return err
 }
 
-// UpsertLegacyEnvProfile synthesizes a non-destructive compatibility profile in bundled
-// cc-switch.db when legacy RESEARCH_MODEL_* environment variables are present.
+// UpsertLegacyEnvProfile exposes RESEARCH_MODEL_* to routing only for this process.
 func (m *Manager) UpsertLegacyEnvProfile(ctx context.Context, baseURL, apiKey, model string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	baseURL = strings.TrimSpace(baseURL)
 	model = strings.TrimSpace(model)
-	if baseURL == "" || model == "" {
-		return nil
+	apiKey = strings.TrimSpace(apiKey)
+	var profile *ResolvedProfile
+	if baseURL != "" && model != "" {
+		profile = &ResolvedProfile{
+			Profile: Profile{
+				ID: LegacyEnvProfileID, AppType: AppCodex, Category: "legacy_env",
+				Name: "启动脚本默认模型 (" + model + ")", ReadOnly: true,
+				BaseURL: baseURL, Model: model, WireAPI: "chat", AuthMode: AuthModeAPIKey,
+				HasAPIKey: apiKey != "", Configured: apiKey != "" || isLoopbackURL(baseURL),
+			},
+			APIKey: apiKey,
+		}
 	}
-	current := true
-	_, err := m.UpsertProfile(ctx, UpsertProfileInput{
-		ID:        LegacyEnvProfileID,
-		AppType:   AppCodex,
-		Name:      "启动脚本默认模型 (" + model + ")",
-		Category:  "legacy_env",
-		AuthMode:  AuthModeAPIKey,
-		BaseURL:   baseURL,
-		APIKey:    strings.TrimSpace(apiKey),
-		Model:     model,
-		WireAPI:   "chat",
-		Notes:     "由 RESEARCH_MODEL_* 环境变量自动同步的兼容档案",
-		IsCurrent: &current,
-	})
-	return err
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	m.mu.Lock()
+	m.legacy = profile
+	m.cache = nil
+	m.mu.Unlock()
+	return nil
 }
 
 // ImportHostProfiles copies claude & codex provider profiles from host ~/.cc-switch/cc-switch.db
 // into bundled data/cc-switch/cc-switch.db in strictly read-only mode without modifying host files.
 func (m *Manager) ImportHostProfiles(ctx context.Context) (ImportResult, error) {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	if m.profileReadOnly("", "") {
+		return ImportResult{}, ErrProfileReadOnly
+	}
 	if !m.hostDBExists() {
 		return ImportResult{}, errors.New("未检测到宿主机 ~/.cc-switch/cc-switch.db")
 	}
-	hostDB, err := sql.Open("sqlite", sqliteURI(m.hostDBPath, "mode=ro&_pragma=busy_timeout(3000)&_pragma=trusted_schema(OFF)"))
-	if err != nil {
-		return ImportResult{}, fmt.Errorf("open host cc-switch db: %w", err)
-	}
-	defer hostDB.Close()
-	hostDB.SetMaxOpenConns(1)
-
-	hostProfiles, err := loadProfilesFromDB(ctx, hostDB, m.hostHome)
+	hostProfiles, err := m.loadHostProfiles(ctx)
 	if err != nil {
 		return ImportResult{}, fmt.Errorf("read host cc-switch profiles: %w", err)
 	}
@@ -623,6 +661,9 @@ func (m *Manager) ActivateHostDefault(ctx context.Context, appType, profileID st
 	profile, err := m.ResolveCredentials(ctx, appType, profileID)
 	if err != nil {
 		return HostActivationReceipt{}, err
+	}
+	if profile.ReadOnly {
+		return HostActivationReceipt{}, ErrProfileReadOnly
 	}
 	if !profile.Configured {
 		return HostActivationReceipt{}, ErrProfileNoAuth

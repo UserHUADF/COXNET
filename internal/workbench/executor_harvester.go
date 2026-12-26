@@ -79,11 +79,12 @@ func SkillsForWorkflowTask(templateID, stepKey string, hasNetworkFiles bool) []s
 	}
 
 	switch {
-	case tpl == "topic" || strings.HasPrefix(step, "topic"):
+	case tpl == "topic" || strings.HasPrefix(step, "topic") || (tpl == "complex_network" && step == "question"):
 		add("research-topic", "working-backwards")
 	case tpl == "literature_review" || strings.Contains(step, "literature") || strings.Contains(step, "review_draft"):
 		add("lit-synthesis", "claim-ledger")
-	case tpl == "experiment" || tpl == "market_research" || strings.Contains(step, "experiment") || strings.Contains(step, "survey"):
+	case tpl == "experiment" || tpl == "market_research" || strings.Contains(step, "experiment") || strings.Contains(step, "survey") ||
+		(tpl == "complex_network" && (step == "protocol" || step == "analysis")):
 		add("experiment-design", "claim-ledger")
 	case tpl == "math_modeling" || tpl == "big_data_contest" || strings.HasPrefix(tpl, "patent") || strings.HasPrefix(tpl, "software"):
 		add("contest-and-ip", "publication-figure", "manuscript-audit")

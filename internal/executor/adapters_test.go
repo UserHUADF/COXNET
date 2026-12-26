@@ -502,6 +502,9 @@ func TestBundledClaudeAndCodexCLIEndToEndWithPeerCriticAndWarmResumeRepair(t *te
 				`{"question":"Verify finite-size scaling exponent for Kuramoto order parameter"}`)
 		case 2:
 			// Turn 2: Receive Codex peer review result and write initial draft containing intentional gate defect [@fake2099].
+			if !strings.Contains(reqStr, "Peer Critique:") {
+				t.Error("peer review response not delivered to the drafting model")
+			}
 			draft := "# Kuramoto Synchronization\nFinite-size fluctuation scales as O(N^{-1/2}) per peer review.\n Hallucinated ref: [@fake2099]\n"
 			argsBytes, _ := json.Marshal(map[string]string{
 				"file_path": "out/deliverable.md",
@@ -687,6 +690,9 @@ func TestBundledClaudeAndCodexCLIEndToEndWithPeerCriticAndWarmResumeRepair(t *te
 	}
 	if e1Res.PeerMCPCalls != 1 {
 		t.Fatalf("expected PeerMCPCalls=1, got %d", e1Res.PeerMCPCalls)
+	}
+	if codexRequests.Load() == 0 {
+		t.Error("peer review did not reach the model endpoint")
 	}
 	if e1Res.RepairAttempts != 1 || !sawResumeHistory.Load() {
 		t.Fatalf("expected 1 warm --resume repair preserving transcript history, got repairs=%d sawHistory=%v", e1Res.RepairAttempts, sawResumeHistory.Load())

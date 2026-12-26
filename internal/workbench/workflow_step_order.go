@@ -11,6 +11,13 @@ var errWorkflowStepOrder = errors.New("workflow step order violates step definit
 // A step listed as depending on prerequisites cannot be ordered before any of those prerequisites.
 func workflowStepDeps(workflowKey string) map[string][]string {
 	switch workflowKey {
+	case networkPaperWorkflow:
+		stages := workflowStages[workflowKey]
+		deps := make(map[string][]string, len(stages)-1)
+		for i := 1; i < len(stages); i++ {
+			deps[stages[i].key] = []string{stages[i-1].key}
+		}
+		return deps
 	case experimentWorkflowV1:
 		return map[string][]string{
 			"plan":      {"scope"},

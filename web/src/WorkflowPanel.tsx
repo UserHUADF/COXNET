@@ -7,6 +7,8 @@ import { errorMessage, ProjectApiError } from './projects'
 import type { TemplateId } from './projects'
 import { WorkflowArtifactHistory } from './WorkflowArtifactHistory'
 import { initialCourseDraft, prepareCourse, WorkflowCourseOptions, WorkflowCourseSummary } from './WorkflowCourseOptions'
+import { NetworkResults, useNetworkPreview, WorkflowNetworkOptions } from './WorkflowNetworkOptions'
+import type { NetworkDraft } from './WorkflowNetworkOptions'
 import { WorkflowPatentFigureLinks } from './WorkflowPatentFigureLinks'
 import { initialPatentDraft, preparePatent, WorkflowPatentOptions, WorkflowPatentSummary } from './WorkflowPatentOptions'
 import { initialProposalDraft, prepareProposal, WorkflowProposalOptions, WorkflowProposalSummary } from './WorkflowProposalOptions'
@@ -38,8 +40,15 @@ import './workflow.css'
 const pollInterval = 1_000
 const requestTimeout = 10_000
 const topicRequirementsLimit = 4 * 1024
+const paperOutlineLimit = 16 * 1024
 const softwareRegistrationV2 = 'software-registration-v2'
 const modelRunBudgetExceededMessage = '项目模型运行次数已达技术上限，请在「项目管理」调高上限后继续原步骤/对话。'
+const workflowErrorsEn: Record<string, string> = {
+  WORKFLOW_RETRY_BUDGET_EXCEEDED: 'This step has reached its retry limit. Skip it if optional, or cancel this run before starting a new one.',
+  WORKFLOW_DEPENDENCY_REQUIRED: 'Complete or update the preceding steps first.',
+  REQUEST_ID_CONFLICT: 'This request ID was already used for a different action.',
+  MODEL_RUN_BUDGET_EXCEEDED: 'Increase the model run limit in Project Settings before continuing.',
+}
 
 type Attempt =
   | { kind: 'start'; input: StartWorkflowInput }
@@ -65,6 +74,7 @@ function requestSignal(controller: AbortController) {
 function WorkflowRunContext({ run }: { run: WorkflowRun }) {
   const locale = useLocale()
   const en = locale === 'en'
+  const options = run.networkOptions
   const skippedList = run.skippedSteps?.length
     ? (en ? ` · Skipped at start: ${run.skippedSteps.join(', ')}` : ` · 启动时跳过步骤：${run.skippedSteps.join('、')}`)
     : ''
@@ -75,6 +85,19 @@ function WorkflowRunContext({ run }: { run: WorkflowRun }) {
     : ''
   return <>
     {run.projectTitle && <p className="workflow-note">{en ? 'Research title' : '本轮研究题目'} <bdi>{run.projectTitle}</bdi></p>}
+    {run.workflowKey === 'complex-network-v1' && <p className="workflow-note">
+      {run.networkVersionId ? <>
+        {en ? 'Edge list' : '本轮边表'} <bdi>{run.networkPath}</bdi> · {en ? 'Version' : '版本'} <bdi>{run.networkVersionId}</bdi> · {
+          run.networkDirected ? (en ? 'Directed' : '有向') : (en ? 'Undirected' : '无向')}
+        {run.networkSHA256 && <> · SHA-256 <code title={run.networkSHA256}>{run.networkSHA256.slice(0, 12)}</code></>}
+        {!!options?.weightColumn && <> · {en ? 'Weight column' : '权重列号'} {options.weightColumn}</>}
+        {!!options?.timeColumn && <> · {en ? 'Time column' : '时间列号'} {options.timeColumn}
+          {en ? ` (${options.timeBins || 6} bins)` : `（${options.timeBins || 6} 个时间窗）`}</>}
+        {!!options?.edgeBudget && <> · {en ? 'Edge removal budget' : '删边预算'} {options.edgeBudget}</>}
+      </> : (en
+        ? 'No edge list was selected. Missing data stays marked TODO. Start a new run to link an edge list.'
+        : '本轮未绑定边表，缺失数据保留待补标记。需要补充或更换边表时，请开始新一轮。')}
+    </p>}
     {run.contest && <p className="workflow-note">
       {en ? 'Contest spec' : '竞赛规格'} <bdi>{run.contest.name}</bdi>
       {en
@@ -135,6 +158,9 @@ function WorkflowSteps({ projectId, run, rerun, softwarePdfConfigured, patentWor
         const hasHistory = (step.artifactCount ?? 0) > 0 || step.status === 'SUCCEEDED' || step.status === 'STALE'
         const pdfStep = softwarePdfEnabled && isSoftwarePdfStep(step.key) ? step.key : undefined
         const patentFigures = run.workflowKey === 'patent-disclosure-v2' && step.key === 'figures'
+        const networkArtifact = run.workflowKey === 'complex-network-v1' && step.key === 'baseline'
+          && canDownload && step.artifactId && step.networkResults === true
+          ? workflowArtifactPath(projectId, run.runId, step.key, step.artifactId) : undefined
         return <li key={step.key} data-workflow-step-key={step.key}>
           <div className="workflow-step-heading">
             <strong dir="auto">{displayTitle}</strong>
@@ -172,6 +198,8 @@ function WorkflowSteps({ projectId, run, rerun, softwarePdfConfigured, patentWor
                 }
               }}>{runLabel}</button>}
           </div>}
+          {networkArtifact && <NetworkResults key={networkArtifact}
+            svg={`${networkArtifact}/network.svg`} csv={`${networkArtifact}/network.csv`} />}
           {rerun && selected && <div className="workflow-rerun-confirm" id={confirmationId} role="group" aria-labelledby={`${confirmationId}-help`}>
             <p className="workflow-note" id={`${confirmationId}-help`}>
               {skipped
@@ -247,12 +275,12 @@ function ManuscriptHandoff({ projectId, runId, artifactId, onSaved }: {
   </div>
 }
 
-export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refreshVersion = 0,
+export function WorkflowPanel({ projectId, templateId, onWorkspaceFileSaved, refreshVersion = 0,
   initialContestId, workflowRunLink, onDismissWorkflowRun, acceptanceDraft, onClearAcceptanceDraft, bundleSelection }: {
   projectId: string
   templateId: Exclude<TemplateId, 'freeform' | 'automatic_review' | 'interactive_survey' | 'engineering_project'>
   bundleSelection: BundleSelection
-  onManuscriptSaved: (path: string) => void
+  onWorkspaceFileSaved: (path: string) => void
   refreshVersion?: number
   initialContestId?: string
   workflowRunLink?: WorkflowRunLink
@@ -261,14 +289,15 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   onClearAcceptanceDraft: (openId: number) => void
 }) {
   const isReview = templateId === 'literature_review'
-  const isPaper = templateId === 'paper'
+  const isNetwork = templateId === 'complex_network'
+  const isPaper = templateId === 'paper' || isNetwork
   const isTopic = templateId === 'topic'
   const courseTemplate = templateId === 'course_paper' || templateId === 'course_report' ? templateId : null
   const isProposal = templateId === 'proposal'
   const isSoftware = templateId === 'software_registration'
   const isPatent = templateId === 'patent_disclosure'
   const isMathModeling = templateId === 'math_modeling'
-  const defaultCheckpoints = isSoftware || isPatent
+  const defaultCheckpoints = isSoftware || isPatent || isNetwork
   const locale = useLocale()
   const en = locale === 'en'
   const title = workflowTitle(locale, templateId)
@@ -283,6 +312,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
     software_registration: 'Pause for my confirmation after user manual draft',
     patent_disclosure: 'Pause for my confirmation after technical solution outline',
     full_research: 'Pause for my confirmation after topic & research contract',
+    complex_network: 'Pause after the experiment protocol and again after the paper outline',
     chinese_paper: 'Pause for my confirmation after Chinese outline',
     humanities_paper: 'Pause for my confirmation after argumentation outline',
     thesis: 'Pause for my confirmation after table of contents & literature plan',
@@ -301,6 +331,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
     software_registration: '操作手册草稿完成后由我确认',
     patent_disclosure: '技术方案草案完成后由我确认',
     full_research: '完成选题与研究契约后由我确认',
+    complex_network: '构网与实验方案、论文大纲完成后分别等待我确认',
     chinese_paper: '完成中文大纲后由我确认',
     humanities_paper: '完成论证大纲后由我确认',
     thesis: '完成目录与文献规划后由我确认',
@@ -320,6 +351,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
     software_registration: 'Review the manual draft, then confirm to prepare program materials.',
     patent_disclosure: 'Review the solution outline, then confirm to draft the disclosure.',
     full_research: 'Confirm the topic & contract to advance experiments and drafting.',
+    complex_network: 'Check network construction, controls and validation criteria before running the baseline.',
     chinese_paper: 'Confirm the Chinese outline to start manuscript drafting.',
     humanities_paper: 'Confirm the argumentation outline to start chapter writing.',
     thesis: 'Confirm the outline & literature plan to draft main chapters.',
@@ -338,6 +370,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
     software_registration: '核对操作手册草稿后，确认继续整理程序材料。',
     patent_disclosure: '核对技术方案草案后，确认继续编写技术交底稿。',
     full_research: '确认选题与研究契约后推进实验与论文撰写。',
+    complex_network: '核对构网口径、零模型和验证标准，确认后进入基线分析。',
     chinese_paper: '确认中文大纲后开始正文撰写。',
     humanities_paper: '确认论证大纲后开始章节写作。',
     thesis: '确认目录与文献规划后开始主体章节撰写。',
@@ -357,6 +390,9 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   const [targetPaperCount, setTargetPaperCount] = useState('20')
   const [paperLanguage, setPaperLanguage] = useState<'zh' | 'en'>('zh')
   const [paperOutline, setPaperOutline] = useState('')
+  const [network, setNetwork] = useState<NetworkDraft>({ directed: false, receipts: [] })
+  const networkPreview = useNetworkPreview(projectId, network)
+  const [uploadingEdges, setUploadingEdges] = useState(false)
   const [topicRequirements, setTopicRequirements] = useState('')
   const [proposalDraft, setProposalDraft] = useState(initialProposalDraft)
   const [courseDraft, setCourseDraft] = useState(() => initialCourseDraft(courseTemplate))
@@ -381,17 +417,27 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   const acceptStep = run?.steps.find((step) => step.key === run.acceptStepKey)
   const skipStep = run?.steps.find((step) => step.key === run.skipStepKey)
   const manuscript = run?.steps.find((step) => step.key === 'manuscript' && step.status === 'SUCCEEDED')
+  const networkCheck = isNetwork && run?.steps.find((step) => step.key === 'check' && step.status === 'SUCCEEDED')
   const cancelled = run?.status === 'CANCELLED'
   const completedWithSkip = run?.status === 'COMPLETED' && run.steps.some((step) => step.status === 'SKIPPED')
   const canStart = snapshot !== null && (run === null || run.status === 'COMPLETED' || run.status === 'IMPORTED' || cancelled)
   const waiting = run?.status === 'WAITING_CHECKPOINT'
-  const checkpointMessage = run?.confirmEachStep
-    ? (en ? 'Review the completed artifact, then confirm to run the next step.' : '核对已完成的成果后，确认运行下一步。')
-    : run?.workflowKey === softwareRegistrationV2
-      ? (en
-          ? 'Review the user manual draft, then confirm to prepare program materials. If no source code is available, the next step generates a Python sample for review.'
-          : '核对操作手册草稿后，确认继续整理程序材料。若无可用源码，下一步会生成待核对的 Python 示例。')
-      : checkpointHint
+  let checkpointMessage = checkpointHint
+  if (waiting && isNetwork) {
+    const next = run.steps.find((step) => step.status !== 'SUCCEEDED' && step.status !== 'SKIPPED')
+    if (next?.key === 'introduction') {
+      checkpointMessage = en ? 'Check the outline and supporting evidence for each figure before drafting.' : '核对论文大纲、图表与各项主张的证据，确认后开始分节写作。'
+    } else if (next && next.key !== 'baseline') {
+      const nextTitle = workflowStepTitle(locale, next.title)
+      checkpointMessage = en ? `Review the completed work, then confirm to run “${nextTitle}”.` : `核对已完成的成果后，确认运行「${nextTitle}」。`
+    }
+  } else if (run?.confirmEachStep) {
+    checkpointMessage = en ? 'Review the completed artifact, then confirm to run the next step.' : '核对已完成的成果后，确认运行下一步。'
+  } else if (run?.workflowKey === softwareRegistrationV2) {
+    checkpointMessage = en
+      ? 'Review the user manual draft, then confirm to prepare program materials. If no source code is available, the next step generates a Python sample for review.'
+      : '核对操作手册草稿后，确认继续整理程序材料。若无可用源码，下一步会生成待核对的 Python 示例。'
+  }
   const waitingTopic = run?.status === 'WAITING_TOPIC_CHOICE'
   const rangeCompleted = run?.status === 'RANGE_COMPLETED'
   const pausing = run?.status === 'PAUSING'
@@ -460,6 +506,8 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   const requirements = topicRequirements.trim()
   const invalidRequirements = isTopic && (new TextEncoder().encode(requirements).length > topicRequirementsLimit
     || requirements.includes('\0'))
+  const invalidOutline = isPaper && canStart && (new TextEncoder().encode(paperOutline).length > paperOutlineLimit
+    || paperOutline.includes('\0'))
   const proposal = isProposal ? prepareProposal(proposalDraft) : undefined
   const course = courseTemplate ? prepareCourse(courseTemplate, courseDraft) : undefined
   const software = isSoftware ? prepareSoftware(softwareDraft) : undefined
@@ -471,10 +519,15 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
   const optionalSteps = canStart ? steps.filter((step) => step.optional) : []
   const parsedRetries = Number(maxStepRetriesText)
   const invalidRetries = !Number.isInteger(parsedRetries) || parsedRetries < 1 || parsedRetries > 5
-  const invalidStart = !validTarget || invalidRequirements || invalidRetries || proposal?.valid === false
+  const invalidStart = !validTarget || invalidRequirements || invalidOutline || invalidRetries || proposal?.valid === false
+    || (isNetwork && (uploadingEdges || (!!network.file && (!networkPreview.profile || !!networkPreview.error))))
     || course?.valid === false || software?.valid === false || !!patent?.descriptionError
   let modelInputNotice: string | undefined
-  if (isPatent) {
+  if (isNetwork) {
+    modelInputNotice = en
+      ? 'The model receives your research brief, verified source metadata, file names and versions, network summaries and any selected comparison results.'
+      : '研究模型将收到研究要求、已核验文献元数据、文件名与版本信息、网络统计摘要和所选的配对实验结果。'
+  } else if (isPatent) {
     modelInputNotice = en
       ? 'When drafting the technical solution and disclosure, the solution title, description, and selected material excerpts are sent to the research model.'
       : '编写技术方案草案和交底稿时，技术方案名称、技术说明及所选资料的文字节选会发送给研究模型。'
@@ -596,11 +649,6 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
       if (rerunDisabled || !selectedRerun || !run) return
       if (!run.steps.some((step) => step.key === selectedRerun.stepKey && step.rerunnable === true)) return
     } else if (actionDisabled || (kind === 'start' ? !canStart || invalidStart : !canContinue)) return
-    const outline = paperOutline
-    if (kind === 'start' && isPaper && new TextEncoder().encode(outline).length > 16_384) {
-      setActionError(en ? 'Outline exceeds 16 KiB. Please shorten it before submitting.' : '大纲超过 16 KiB，请缩短后提交。')
-      return
-    }
     const controller = new AbortController()
     const control = document.activeElement
     submission.current = controller
@@ -629,7 +677,11 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
             requestId, checkpoints, modelId: startModel?.id,
             stepModelIds: Object.keys(stepModelIds).length ? stepModelIds : undefined,
             targetPaperCount: isReview ? target : undefined,
-            paper: isPaper ? { language: paperLanguage, outline } : undefined,
+            paper: isPaper ? { language: paperLanguage, outline: paperOutline } : undefined,
+            networkVersionId: isNetwork ? network.file?.versionId : undefined,
+            networkDirected: isNetwork && network.file ? network.directed : undefined,
+            networkOptions: isNetwork && network.file ? networkPreview.options : undefined,
+            evidenceTaskIds: isNetwork && network.receipts.length ? network.receipts.map((task) => task.taskId) : undefined,
             topic: isTopic ? { requirements: requirements || undefined } : undefined,
             proposal: proposal?.options,
             course: course?.options,
@@ -687,6 +739,7 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
         if (courseTemplate) setCourseDraft(initialCourseDraft(courseTemplate))
         if (isSoftware) setSoftwareDraft(initialSoftwareDraft())
         if (isPatent) setPatentDraft(initialPatentDraft())
+        if (isNetwork) setNetwork({ directed: false, receipts: [] })
       }
       if (attempt.kind === 'accept') {
         if (acceptanceDraft) onClearAcceptanceDraft(acceptanceDraft.openId)
@@ -700,8 +753,8 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
       refresh()
     } catch (error) {
       if (controller.signal.aborted) return
-      if (error instanceof ProjectApiError && error.code !== 'WORKFLOW_MODEL_CONNECTION_CHANGED'
-        && (error.status === 409 || error.code === 'REVISION_CONFLICT')) {
+      const code = error instanceof ProjectApiError ? error.code : undefined
+      if (code === 'REVISION_CONFLICT' || code === 'WORKFLOW_STATE_CONFLICT') {
         setRetry(null)
         setRerunTarget(null)
         setCancelTarget(null)
@@ -710,11 +763,11 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
           && document.activeElement === control) heading.current?.focus()
         refresh()
       } else {
-        const budgetExceeded = error instanceof ProjectApiError && error.code === 'MODEL_RUN_BUDGET_EXCEEDED'
-        const message = budgetExceeded ? modelRunBudgetExceededMessage : errorMessage(error)
+        const budgetExceeded = code === 'MODEL_RUN_BUDGET_EXCEEDED'
+        const message = (en && code && workflowErrorsEn[code]) || (budgetExceeded ? modelRunBudgetExceededMessage : errorMessage(error))
         if (attempt?.kind === 'accept') setAcceptError({ ...attempt.input, message })
         else setActionError(message)
-        const modelRejected = error instanceof ProjectApiError && error.code === 'MODEL_UNAVAILABLE'
+        const modelRejected = code === 'MODEL_UNAVAILABLE'
         if (modelRejected) setSnapshot((current) => current && { ...current, modelConfigured: false })
         // Retain the full payload if the server may have applied it before the response failed.
         const rejected = modelRejected || budgetExceeded || (error instanceof ProjectApiError && error.status >= 400 && error.status < 500
@@ -836,8 +889,16 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
         disabled={topicSelectionDisabled} pending={pending === 'select-topic'} retryNumber={retryTopic?.input.candidateNumber}
         onConfirm={(target) => void submit('select-topic', target)} />}
       <WorkflowSelectedTopic choice={run?.topicChoice} />
+      {run && networkCheck && networkCheck.artifactId && <p className="workflow-note">
+        <a className="workflow-download" href={workflowArtifactPath(projectId, run.runId, networkCheck.key, networkCheck.artifactId)}
+          download>{en ? 'Download the delivery report' : '下载交付核对报告'}</a>
+        {en ? ' · Check unresolved claims, references and results before submission.' : ' · 投稿前请核对待补证据、引用和实验结果。'}
+      </p>}
       {run && manuscript?.artifactId && <ManuscriptHandoff key={manuscript.artifactId}
-        projectId={projectId} runId={run.runId} artifactId={manuscript.artifactId} onSaved={onManuscriptSaved} />}
+        projectId={projectId} runId={run.runId} artifactId={manuscript.artifactId} onSaved={onWorkspaceFileSaved} />}
+      {isNetwork && manuscript?.artifactId && <p className="workflow-note">{en
+        ? 'Once saved, open the manuscript in Manuscripts for multi-round review, Word export or LaTeX typesetting.'
+        : '保存后，在「稿件与排版」打开论文，可发起多轮审稿、导出 Word 或使用 LaTeX 排版。'}</p>}
       {acceptanceDraft && !acceptStep && <p className="workflow-note" role="status">
         {refreshing
           ? (en ? 'Checking steps eligible for acceptance…' : '正在核对可验收的步骤…')
@@ -862,7 +923,10 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
       {readError && <p className="form-error" role="alert">{workflowStepMessage(locale, readError)}</p>}
       {actionError && <p className="form-error" role="alert">{workflowStepMessage(locale, actionError)}</p>}
       {feedback && <p className="workflow-note" role="status">{feedback}</p>}
-      {modelUnavailable && <p className="workflow-note">{en ? 'Configure a research model first, then refresh workflow status.' : '请配置研究模型，然后刷新工作流状态。'}</p>}
+      {modelUnavailable && <p className="workflow-note">{isNetwork && canStart
+        ? (en ? 'Select an edge list to run a local experiment. Configure a model to start the full writing workflow.'
+          : '选择边表即可运行本机实验。启动完整论文工作流需要先配置研究模型。')
+        : (en ? 'Configure a research model first, then refresh workflow status.' : '请配置研究模型，然后刷新工作流状态。')}</p>}
       {(canStart || canCancel || readError || modelUnavailable) && (
         <div className="workflow-controls">
           {canStart && startModel && (modelOptions.length > 1 ? <div className="field">
@@ -935,7 +999,20 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
               </p>
             </div>
           )}
-          {canStart && orderedStartSteps.length > 1 && (
+          {canStart && isNetwork && <WorkflowNetworkOptions projectId={projectId} draft={network} preview={networkPreview}
+            disabled={requestBlocked || retryStart !== null} uploading={uploadingEdges}
+            onUploading={setUploadingEdges} onSaved={onWorkspaceFileSaved} onChange={setNetwork} />}
+          {canStart && isNetwork && <details className="workflow-artifact-history">
+            <summary>{en ? 'Workflow steps' : '工作流步骤'} · {orderedStartSteps.length}</summary>
+            <ol className="workflow-step-order-list">
+              {orderedStartSteps.map((step, index) => <li key={step.key} className="workflow-step-order-item">
+                <span>{index + 1}. {workflowStepTitle(locale, step.title)}</span>
+                {(step.key === 'protocol' || step.key === 'outline') && checkpoints &&
+                  <span className="badge">{en ? 'Checkpoint' : '确认检查点'}</span>}
+              </li>)}
+            </ol>
+          </details>}
+          {canStart && !isNetwork && orderedStartSteps.length > 1 && (
             <div className="field workflow-step-order">
               <div className="workflow-step-order-header">
                 <span>{en ? 'Step Execution Order (independent steps can be reordered)' : '执行步骤顺序（无前置依赖的步骤可调整）'}</span>
@@ -1042,12 +1119,21 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
               </select>
             </div>
             <div className="field">
-              <label htmlFor={`${headingId}-outline`}>{en ? 'Existing Outline (Optional)' : '已有大纲（可选）'}</label>
-              <textarea id={`${headingId}-outline`} rows={4} maxLength={16_384} value={paperOutline}
-                readOnly={actionDisabled || retryStart !== null} aria-describedby={`${headingId}-paper-input`}
+              <label htmlFor={`${headingId}-outline`}>{isNetwork
+                ? (en ? 'Research question or existing outline (optional)' : '研究方向或已有大纲（可选）')
+                : (en ? 'Existing Outline (Optional)' : '已有大纲（可选）')}</label>
+              <textarea id={`${headingId}-outline`} rows={4} value={paperOutline}
+                readOnly={actionDisabled || retryStart !== null} aria-invalid={invalidOutline || undefined}
+                aria-describedby={`${headingId}-paper-input`}
                 onChange={(event) => setPaperOutline(event.currentTarget.value)} />
-              <p className="workflow-note" id={`${headingId}-paper-input`}>
-                {en ? 'The outline and up to 20 most recently verified sources will be sent to the model.' : '大纲与最近核验的最多 20 条文献将随本轮写作请求发给模型。'}
+              <p className={invalidOutline ? 'form-error' : 'workflow-note'} id={`${headingId}-paper-input`}>
+                {invalidOutline ? (en
+                  ? 'The outline must fit within 16 KiB (UTF-8) and contain no null characters.'
+                  : '大纲按 UTF-8 编码不得超过 16 KiB，且不能包含空字符。')
+                  : isNetwork ? (en
+                  ? 'Describe what nodes and edges mean, time windows, weights, comparisons and target journal. At eligible steps you can use your own Markdown.'
+                  : '可说明节点与边的实际含义、时间窗口、权重、对照方法和目标期刊。支持验收的步骤可采用自己保存的 Markdown 稿件。')
+                  : (en ? 'The outline and up to 20 most recently verified sources will be sent to the model.' : '大纲与最近核验的最多 20 条文献将随本轮写作请求发给模型。')}
               </p>
             </div>
           </>}
@@ -1089,6 +1175,9 @@ export function WorkflowPanel({ projectId, templateId, onManuscriptSaved, refres
               <span>{checkpointLabel}</span>
             </label>
           )}
+          {canStart && isNetwork && <p className="workflow-note">{en
+            ? 'This setting applies in Co-Pilot mode. Gate-Auto skips these checkpoints. Step-by-Step pauses after every step.'
+            : '此设置适用于协同把关模式。夜间托管会跳过这两个检查点，逐步模式会在每一步完成后暂停。'}</p>}
           {canPause && <p className="workflow-note" id={`${headingId}-pause-help`}>
             {en ? 'Pausing stops the current step; resuming will re-execute that step.' : '暂停会停止当前步骤，继续时将重新执行该步骤。'}
           </p>}

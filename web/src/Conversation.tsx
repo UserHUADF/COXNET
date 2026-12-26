@@ -15,7 +15,7 @@ import {
 } from './turns'
 import type {
   ConversationModelId, ConversationModelOption, ManuscriptSelection, ManuscriptSelectionInput, PdfQuote, Turn, TurnEvent,
-  TurnInput, TurnReference, WordQuote, WorkflowProposal,
+  TurnInput, TurnPage, TurnReference, WordQuote, WorkflowProposal,
 } from './turns'
 
 type StopState = { turnId: string; kind: 'pending' } | { turnId: string; kind: 'error'; message: string }
@@ -233,7 +233,13 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
     if (sent.length) onClearManuscriptSelections(sent)
   }
 
-  const reconcileAttempt = useEffectEvent((items: Turn[]) => {
+  const loadHistory = useEffectEvent(({ items, nextCursor }: TurnPage) => {
+    // A settings refresh only updates model availability. Keep paged history and its task drafts mounted.
+    if (!loading) return
+    setTurns((current) => [...items].reverse().map((snapshot) =>
+      latestTurn(current.find((turn) => turn.turnId === snapshot.turnId), snapshot)))
+    setCursor(nextCursor)
+    setConnectionLost(false)
     if (!attempt) return
     const sent = manuscriptSelectionsOf(attempt)
     if (items.some((turn) => turn.requestId === attempt.requestId && matchesTurnModel(turn, attempt)
@@ -245,20 +251,16 @@ export function Conversation({ projectId, defaultTurnMode = 'CHAT', autoFocus = 
     const controller = new AbortController()
     listTurns(projectId, controller.signal).then((page) => {
       if (controller.signal.aborted) return
-      reconcileAttempt(page.items)
-      setTurns((items) => [...page.items].reverse().map((snapshot) =>
-        latestTurn(items.find((turn) => turn.turnId === snapshot.turnId), snapshot)))
-      setCursor(page.nextCursor)
+      loadHistory(page)
       setConfigured(page.modelConfigured)
       setModelOptions(page.modelOptions ?? [])
-      setConnectionLost(false)
     }).catch((err: unknown) => {
       if (!controller.signal.aborted) setError(errorMessage(err))
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false)
     })
     return () => controller.abort()
-  }, [projectId, reload])
+  }, [projectId, reload, taskSync?.modelRevision])
 
   useEffect(() => {
     const requests = stopRequests.current

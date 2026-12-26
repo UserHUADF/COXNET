@@ -155,12 +155,13 @@ function initialDomainTab(
 }
 
 export function ProjectDetails({
-  projectId, launch, taskLink, workflowRunLink, reviewLink,
+  projectId, modelRevision, launch, taskLink, workflowRunLink, reviewLink,
   onClearTarget,
   copilotOpen = false, onToggleCopilot, requestedTab,
   onUpdated, onDeleted,
 }: {
   projectId: string
+  modelRevision: number
   launch?: CreateProjectLaunchOptions
   taskLink?: TaskLink
   workflowRunLink?: WorkflowRunLink
@@ -286,7 +287,7 @@ export function ProjectDetails({
     setPublishedPaths((paths) => paths.includes(path) ? paths : [path, ...paths])
   }
 
-  const taskSync = { updates: taskUpdates, onTaskChanged, onReviewAppliedFile: hasWorkflow ? reviewAppliedFile : undefined }
+  const taskSync = { modelRevision, updates: taskUpdates, onTaskChanged, onReviewAppliedFile: hasWorkflow ? reviewAppliedFile : undefined }
   const bundleSelection: BundleSelection = {
     items: bundleItems,
     onAdd: (item) => setBundleItems((current) => bundleAddState(current, item) === 'available' ? [...current, item] : current),
@@ -415,7 +416,7 @@ export function ProjectDetails({
     || project.templateId === 'course_paper' || project.templateId === 'course_report'
     || project.templateId === 'full_research' || project.templateId === 'chinese_paper'
     || project.templateId === 'humanities_paper' || project.templateId === 'thesis'
-    || project.templateId === 'existing_materials'
+    || project.templateId === 'existing_materials' || project.templateId === 'complex_network'
 
   const effectiveTab: ProjectDomainTab = resolvedTab
   const showDockedCopilot = copilotOpen && effectiveTab !== 'conversation'
@@ -533,14 +534,14 @@ export function ProjectDetails({
               <WorkflowPanel
                 projectId={project.projectId}
                 templateId={templateId}
-                refreshVersion={workflowRefresh}
+                refreshVersion={workflowRefresh + modelRevision}
                 initialContestId={launch?.contestId}
                 workflowRunLink={workflowRunLink}
                 onDismissWorkflowRun={workflowRunLink ? () => onClearTarget?.(true) : undefined}
                 acceptanceDraft={acceptanceDraft}
                 onClearAcceptanceDraft={(openId) => setAcceptanceDraft((current) =>
                   current?.openId === openId ? undefined : current)}
-                onManuscriptSaved={addWorkspacePath}
+                onWorkspaceFileSaved={addWorkspacePath}
                 bundleSelection={bundleSelection}
               />
             </div>

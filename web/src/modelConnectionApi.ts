@@ -1,5 +1,16 @@
 import { request } from './projects'
 
+export function sameBaseOrigin(a?: string, b?: string): boolean {
+  if (!a || !b) return false
+  try {
+    const ua = new URL(a.trim())
+    const ub = new URL(b.trim())
+    return ua.protocol === ub.protocol && ua.host.toLowerCase() === ub.host.toLowerCase()
+  } catch {
+    return false
+  }
+}
+
 export const connectionModelLabels = {
   default: '全局默认',
   conversation: '对话备选',

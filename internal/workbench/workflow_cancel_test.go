@@ -88,7 +88,13 @@ func TestWorkflowCancelStopsCurrentStepAndPreservesCompletedArtifact(t *testing.
 		t.Fatalf("claim next step: %+v, %v", second, err)
 	}
 	running := lookup()
+	if running.Steps[1].TaskID != second.TaskID || running.Steps[1].ArtifactID != "" || running.Steps[2].TaskID != "" {
+		t.Fatalf("running step must identify its task before producing an artifact: %+v", running.Steps)
+	}
 	stopping := cancel("cancel-running", running)
+	if stopping.Steps[1].TaskID != second.TaskID {
+		t.Fatal("cancel response lost the active task ID")
+	}
 	if stopping.Status != taskCancelling || stopping.Steps[1].Status != taskCancelling {
 		t.Fatalf("expected pending cancellation: %+v", stopping)
 	}

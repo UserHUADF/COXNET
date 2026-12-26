@@ -76,6 +76,7 @@ export function WorkflowExecutionConsole({ projectId, run }: {
 
   // Refresh HITL state whenever project or workflow run status changes
   useEffect(() => {
+    if (savingHitl) return
     const controller = new AbortController()
     readProjectHITL(projectId, controller.signal)
       .then((state) => {
@@ -83,41 +84,55 @@ export function WorkflowExecutionConsole({ projectId, run }: {
       })
       .catch(() => { /* optional enhancement */ })
     return () => controller.abort()
-  }, [projectId, run?.runId, run?.status, run?.revision])
+  }, [projectId, run?.runId, run?.status, run?.revision, savingHitl])
 
-  // Pick default traceable step artifact/task ID from current run
-  const traceableSteps = (run?.steps ?? []).filter((st) => !!st.artifactId)
-  const effectiveTaskId = selectedTaskId && traceableSteps.some((s) => s.artifactId === selectedTaskId)
-    ? selectedTaskId
-    : (traceableSteps[traceableSteps.length - 1]?.artifactId ?? '')
+  // Older servers expose a task ID only after the step produces an artifact.
+  const traceableSteps = (run?.steps ?? []).flatMap((step) => {
+    const taskId = step.taskId ?? step.artifactId
+    return taskId ? [{ ...step, taskId }] : []
+  })
+  const traceStep = traceableSteps.find((step) => step.taskId === selectedTaskId)
+    ?? traceableSteps.find((step) => step.status === 'RUNNING' || step.status === 'CANCELLING')
+    ?? traceableSteps.at(-1)
+  const effectiveTaskId = traceStep?.taskId ?? ''
 
   useEffect(() => {
+    setTraceEvents([])
+    setTraceActive(false)
+    setTraceError('')
     if (!traceOpen || !effectiveTaskId) return
     const controller = new AbortController()
     let es: EventSource | null = null
-    setTraceError('')
+    let retryTimer: number | undefined
 
-    readTaskTrace(projectId, effectiveTaskId, controller.signal)
+    const read = () => readTaskTrace(projectId, effectiveTaskId, controller.signal)
       .then((snap) => {
         if (controller.signal.aborted) return
         setTraceEvents(snap.events)
         setTraceActive(snap.active)
+        if (!snap.active && traceStep?.status === 'RUNNING' && !snap.events.length) {
+          retryTimer = window.setTimeout(read, 2000)
+        }
         if (snap.active && typeof EventSource !== 'undefined') {
           const streamUrl = `/api/v1/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(effectiveTaskId)}/trace?stream=1`
           es = new EventSource(streamUrl)
           es.addEventListener('trace', (ev) => {
+            if (controller.signal.aborted) return
             try {
               const entry = JSON.parse((ev as MessageEvent<string>).data) as TraceEntry
               setTraceEvents((prev) => (prev.some((item) => item.seq === entry.seq) ? prev : [...prev, entry]))
             } catch { /* ignore malformed frame */ }
           })
           es.addEventListener('done', () => {
+            if (controller.signal.aborted) return
             setTraceActive(false)
             es?.close()
           })
           es.onerror = () => {
+            if (controller.signal.aborted) return
             setTraceActive(false)
             es?.close()
+            retryTimer = window.setTimeout(read, 2000)
           }
         }
       })
@@ -125,11 +140,13 @@ export function WorkflowExecutionConsole({ projectId, run }: {
         if (!controller.signal.aborted) setTraceError(errorMessage(cause))
       })
 
+    void read()
     return () => {
       controller.abort()
+      window.clearTimeout(retryTimer)
       es?.close()
     }
-  }, [projectId, traceOpen, effectiveTaskId, run?.revision])
+  }, [projectId, traceOpen, effectiveTaskId, traceStep?.status])
 
   async function changeHitlMode(nextMode: HITLMode) {
     if (savingHitl) return
@@ -237,7 +254,7 @@ export function WorkflowExecutionConsole({ projectId, run }: {
       {traceOpen && (
         <div className="workflow-trace-drawer" aria-label="CLI 沙箱实时执行轨迹">
           <div className="workflow-trace-toolbar">
-            <label htmlFor={`${id}-trace-step`}>选择已完成/运行步骤：</label>
+            <label htmlFor={`${id}-trace-step`}>选择工作流步骤：</label>
             {traceableSteps.length > 0 ? (
               <select
                 id={`${id}-trace-step`}
@@ -245,8 +262,8 @@ export function WorkflowExecutionConsole({ projectId, run }: {
                 onChange={(e) => setSelectedTaskId(e.currentTarget.value)}
               >
                 {traceableSteps.map((st) => (
-                  <option key={st.key} value={st.artifactId}>
-                    {st.title}（{st.status} · {st.artifactId}）
+                  <option key={st.key} value={st.taskId}>
+                    {st.title}（{st.status} · {st.taskId}）
                   </option>
                 ))}
               </select>

@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -183,6 +185,18 @@ func (s *Store) handleGetExecutorRouting(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func (s *Store) wakeExecutorQueues(projectID string) {
+	if projectID != "" {
+		s.kickTaskQueue(projectID, nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), taskDBLimit)
+	defer cancel()
+	if err := s.ResumeQueuedTasks(ctx, nil); err != nil {
+		slog.Error("resume executor queues", "error", err)
+	}
+}
+
 func (s *Store) handlePutExecutorRouting(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		ProjectID string                   `json:"projectId,omitempty"`
@@ -202,6 +216,7 @@ func (s *Store) handlePutExecutorRouting(w http.ResponseWriter, r *http.Request)
 	case err != nil:
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
 	default:
+		s.wakeExecutorQueues(strings.TrimSpace(input.ProjectID))
 		writeJSON(w, http.StatusOK, struct {
 			ProjectID string                `json:"projectId,omitempty"`
 			Items     []ExecutorRoleBinding `json:"items"`
@@ -283,6 +298,7 @@ func (s *Store) handleUpsertCCSwitchProfile(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
 		return
 	}
+	s.wakeExecutorQueues("")
 	writeJSON(w, http.StatusOK, saved)
 }
 
@@ -294,6 +310,8 @@ func (s *Store) handleDeleteCCSwitchProfile(w http.ResponseWriter, r *http.Reque
 	}
 	err = mgr.DeleteProfile(r.Context(), r.PathValue("appType"), r.PathValue("id"))
 	switch {
+	case errors.Is(err, ccswitch.ErrProfileReadOnly):
+		writeError(w, http.StatusConflict, "PROFILE_READ_ONLY", err.Error())
 	case errors.Is(err, ccswitch.ErrProfileNotFound):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, ccswitch.ErrInvalidAppType), errors.Is(err, ccswitch.ErrInvalidProfileID):
@@ -316,6 +334,7 @@ func (s *Store) handleImportHostCCSwitchProfiles(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusUnprocessableEntity, "HOST_IMPORT_FAILED", err.Error())
 		return
 	}
+	s.wakeExecutorQueues("")
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -336,6 +355,7 @@ func (s *Store) handleSetCCSwitchMode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "CCSWITCH_MODE_FAILED", err.Error())
 		return
 	}
+	s.wakeExecutorQueues("")
 	writeJSON(w, http.StatusOK, toPublicCCSwitchStatus(st))
 }
 

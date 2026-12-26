@@ -39,6 +39,13 @@ func createLatexStubScript(t *testing.T, name, windowsBody, unixBody string) str
 	return p
 }
 
+func TestLatexCodePackageOnlyForFencedCode(t *testing.T) {
+	tex, _, _, _ := renderMarkdownToLatex(WorkspaceDocument{Content: "# Title\nText"}, latexPresetEnConference, "", nil)
+	if strings.Contains(tex, `\usepackage{listings}`) || strings.Contains(tex, `\lstset`) {
+		t.Fatal("plain text requires the optional listings package")
+	}
+}
+
 func TestLatexExportPresetsAndZip(t *testing.T) {
 	ctx := t.Context()
 	store, err := Open(t.TempDir())
@@ -903,6 +910,9 @@ func TestLatexRealXeLaTeXDeliveryWithImageCiteTOC(t *testing.T) {
 		"$$",
 		"\\sum_{i=1}^{n} x_i = S",
 		"$$",
+		"~~~python",
+		"print('hello_world')",
+		"~~~",
 	}, "\n"))
 	if err != nil {
 		t.Fatal(err)

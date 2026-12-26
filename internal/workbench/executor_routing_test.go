@@ -263,6 +263,48 @@ func TestExecutorV73MigrationRoutingAPIsAndAdversarialWaiver(t *testing.T) {
 	}
 }
 
+func TestExecutorRoutingRejectsConflictsAndResetsOverride(t *testing.T) {
+	store, handler := setupHermeticExecutorStore(t)
+	ctx := t.Context()
+	project, _, err := store.createProject(ctx, createProjectInput{RequestID: "routing", Title: "Routing", TemplateID: "paper"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(slots ...map[string]any) int {
+		t.Helper()
+		return doTestJSON(t, handler, http.MethodPut, "/api/v1/executor/routing", map[string]any{
+			"projectId": project.ProjectID, "slots": slots,
+		}).Code
+	}
+	override := map[string]any{"role": "workflow_execute", "engine": "direct-http", "appType": "codex", "ccswitchProfileId": "cx-critic"}
+	reset := map[string]any{"role": "workflow_execute", "reset": true}
+	mismatch := map[string]any{"role": "revision", "engine": "claude-cli", "appType": "codex", "ccswitchProfileId": "cx-critic"}
+	if got := save(override); got != http.StatusOK {
+		t.Fatalf("save override: %d", got)
+	}
+	if got := save(mismatch); got != http.StatusBadRequest {
+		t.Errorf("mismatched provider accepted: %d", got)
+	}
+	if got := save(override, override); got != http.StatusBadRequest {
+		t.Errorf("duplicate role accepted: %d", got)
+	}
+	if got := save(reset, mismatch); got != http.StatusBadRequest {
+		t.Errorf("conflicting batch: %d", got)
+	}
+	checkRoute := func(want string) {
+		t.Helper()
+		route, err := store.resolveExecutorRoute(ctx, project.ProjectID, executor.RoleWorkflowExecute, executor.ComplexityStandard)
+		if err != nil || route.ProfileID != want {
+			t.Fatalf("expected %q, got %+v, %v", want, route, err)
+		}
+	}
+	checkRoute("cx-critic")
+	if got := save(reset); got != http.StatusOK {
+		t.Fatalf("reset override: %d", got)
+	}
+	checkRoute("cl-main")
+}
+
 func TestBundledRuntimeStatusInCleanNoNodeEnvironment(t *testing.T) {
 	realRuntimeDir, err := filepath.Abs(filepath.Join("..", "..", "runtime"))
 	if err != nil {

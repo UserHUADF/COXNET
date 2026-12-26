@@ -15,6 +15,35 @@ import (
 	"time"
 )
 
+func TestInvalidHostDatabaseKeepsBundledMode(t *testing.T) {
+	root := t.TempDir()
+	cfg := Config{BundledDBPath: filepath.Join(root, "local.db"), HostDBPath: filepath.Join(root, "host.db")}
+	if err := os.WriteFile(cfg.HostDBPath, []byte("invalid host DB"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.SetUseHostDB(t.Context(), true); err == nil {
+		t.Error("expected invalid host database to be rejected")
+	}
+	if report, err := mgr.Status(t.Context()); err != nil || report.ActiveMode != modeBundled {
+		t.Errorf("failed switch changed active mode: %s, %v", report.ActiveMode, err)
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err = Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	if report, err := mgr.Status(t.Context()); err != nil || report.ActiveMode != modeBundled {
+		t.Errorf("failed switch persisted: %s, %v", report.ActiveMode, err)
+	}
+}
+
 func TestManagerLifecycleHostImportAndHotReload(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
@@ -94,6 +123,9 @@ func TestManagerLifecycleHostImportAndHotReload(t *testing.T) {
 	if _, err := mgr.SetUseHostDB(ctx, true); err != nil {
 		t.Fatal(err)
 	}
+	if err := mgr.DeleteProfile(ctx, AppCodex, "host-codex-1"); err == nil {
+		t.Fatal("deleting a shared profile must not affect the bundled copy")
+	}
 	time.Sleep(20 * time.Millisecond)
 	hostDB2, err := sql.Open("sqlite", hostDBPath)
 	if err != nil {
@@ -111,6 +143,95 @@ func TestManagerLifecycleHostImportAndHotReload(t *testing.T) {
 	hotResolved, err := mgr.ResolveCredentials(ctx, AppCodex, "host-codex-2")
 	if err != nil || hotResolved.Model != "deepseek-chat" {
 		t.Fatalf("hot-reload from host cc-switch.db failed: %+v (%v)", hotResolved.Profile, err)
+	}
+	if _, err := mgr.SetUseHostDB(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ResolveCredentials(ctx, AppCodex, "host-codex-1"); err != nil {
+		t.Fatalf("bundled profile lost after leaving shared mode: %v", err)
+	}
+}
+
+func TestProfileCredentialChanges(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	mgr, err := Open(Config{BundledDBPath: filepath.Join(root, "profiles.db"), HostHomeDir: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	for _, app := range []string{AppCodex, AppClaude} {
+		t.Run(app, func(t *testing.T) {
+			input := UpsertProfileInput{AppType: app, ID: "test", Name: "Test", BaseURL: "https://one.example", APIKey: "fixture"}
+			if _, err := mgr.UpsertProfile(ctx, input); err != nil {
+				t.Fatal(err)
+			}
+			input.APIKey, input.KeepAPIKey = "", true
+			input.BaseURL = "https://one.example/v1"
+			if p, err := mgr.UpsertProfile(ctx, input); err != nil || !p.HasAPIKey {
+				t.Fatalf("same-origin update: %+v, %v", p, err)
+			}
+			input.BaseURL = "https://two.example/v1"
+			if _, err := mgr.UpsertProfile(ctx, input); err == nil {
+				t.Error("an origin change must require a new credential")
+			}
+			input.BaseURL, input.AuthMode, input.KeepAPIKey = "", AuthModeOfficialLogin, false
+			p, err := mgr.UpsertProfile(ctx, input)
+			if err != nil || p.HasAPIKey || p.AuthMode != AuthModeOfficialLogin {
+				t.Fatalf("switching login mode retained the old key: %+v, %v", p, err)
+			}
+		})
+	}
+}
+
+func TestLegacyEnvProfileIsEphemeral(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	cfg := Config{BundledDBPath: filepath.Join(root, "profiles.db"), HostHomeDir: root}
+	mgr, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	current := true
+	_, err = mgr.UpsertProfile(ctx, UpsertProfileInput{
+		ID: "chosen", AppType: AppCodex, Name: "Chosen", BaseURL: "http://127.0.0.1:9000", IsCurrent: &current,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "fixture-ephemeral-key"
+	if err := mgr.UpsertLegacyEnvProfile(ctx, "https://example.org/v1", key, "env-model"); err != nil {
+		t.Fatal(err)
+	}
+	env, err := mgr.ResolveCredentials(ctx, AppCodex, LegacyEnvProfileID)
+	if err != nil || env.APIKey != key || env.Model != "env-model" {
+		t.Fatalf("runtime profile unavailable: %v", err)
+	}
+	var count int
+	if err := mgr.bundledDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM providers WHERE instr(settings_config, ?) > 0", key).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("environment credential persisted: count=%d err=%v", count, err)
+	}
+	chosen, err := mgr.ResolveCredentials(ctx, AppCodex, "")
+	if err != nil || chosen.ID != "chosen" {
+		t.Fatalf("startup replaced selected provider: %q, %v", chosen.ID, err)
+	}
+	if err := mgr.DeleteProfile(ctx, AppCodex, LegacyEnvProfileID); err == nil {
+		t.Fatal("runtime profile must be read-only")
+	}
+	if _, err := mgr.ActivateHostDefault(ctx, AppCodex, LegacyEnvProfileID); err == nil {
+		t.Fatal("runtime-only credentials must not be exported to the host")
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if _, err := reopened.ResolveCredentials(ctx, AppCodex, LegacyEnvProfileID); err != ErrProfileNotFound {
+		t.Fatalf("runtime credentials survived restart: %v", err)
 	}
 }
 
@@ -236,6 +357,9 @@ func TestConcurrentTenProfileProjectionsZeroCrosstalkAndZeroHostPollution(t *tes
 			} else {
 				rawCfg, _ := os.ReadFile(filepath.Join(res.ConfigDir, "config.toml"))
 				rawAuth, _ := os.ReadFile(filepath.Join(res.ConfigDir, "auth.json"))
+				if res.Env["OPENAI_API_KEY"] != ephemeral {
+					errs <- fmt.Errorf("codex proxy environment token mismatch for idx %d", idx)
+				}
 				if !strings.Contains(string(rawCfg), proxyURL+"/v1") || !strings.Contains(string(rawCfg), wantModel) || !strings.Contains(string(rawAuth), ephemeral) {
 					errs <- fmt.Errorf("codex projection mismatch for idx %d: cfg=%s auth=%s", idx, string(rawCfg), string(rawAuth))
 				}

@@ -354,7 +354,8 @@ func recordTurnEvent(ctx context.Context, tx *sql.Tx, turnID string, e *TurnEven
 			}
 			workflowJSON, e.queued = string(body), queued
 		case e.proposal.instruction != "":
-			taskID, queued, err := insertTurnProposal(ctx, tx, turnID, e.proposal, e.editModel)
+			planReady := e.execWorkflowReady || len(e.workflowModels.options) != 0
+			taskID, queued, err := insertTurnProposal(ctx, tx, turnID, e.proposal, e.editModel, planReady)
 			if err != nil {
 				return 0, err
 			}

@@ -194,7 +194,7 @@ export function CreateProjectForm({ templateItems, onCreated }: {
         <div className="field">
           <label htmlFor="project-start-mode">{t(locale, 'create.startModeLabel')}</label>
           <select id="project-start-mode" name="startMode" value={effectiveStartMode} disabled={pending}
-            aria-describedby={requiresVerifiedSources ? 'project-start-mode-help project-start-source-help' : 'project-start-mode-help'}
+            aria-describedby={requiresVerifiedSources || template === 'complex_network' ? 'project-start-mode-help project-start-source-help' : 'project-start-mode-help'}
             onChange={(event) => {
               const value = event.currentTarget.value
               if (value === 'save_only' || value === 'start_workflow' || value === 'collaborate') setStartMode(value)
@@ -204,6 +204,11 @@ export function CreateProjectForm({ templateItems, onCreated }: {
               .map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
           <p className="workflow-note" id="project-start-mode-help">{projectStartModeHelp[effectiveStartMode]}</p>
+          {template === 'complex_network' && <p className="workflow-note" id="project-start-source-help">
+            {locale === 'en'
+              ? 'For a data-backed paper, save the project first. Upload an edge list in Workflow, add verified sources in Materials, then start. Starting immediately leaves missing data marked TODO.'
+              : '建议先保存项目，到「自动工作流」上传边表，在「资料与文献」中核验文献，再启动。立即启动时，缺少的数据将标为待补。'}
+          </p>}
           {requiresVerifiedSources && <p className="workflow-note" id="project-start-source-help">
             请先保存项目，再到项目文献库核验并保存至少一篇文献，然后启动综述工作流。
           </p>}

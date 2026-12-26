@@ -183,7 +183,12 @@ func (s *Store) acceptableWorkflowMarkdown(ctx context.Context, tx *sql.Tx, run 
 		if err := json.Unmarshal([]byte(evidence), &sources); err != nil {
 			return "", err
 		}
-		if err := checkWorkflowCitations(document.Content, sources, run.WorkflowKey == reviewWorkflow); err != nil {
+		if run.WorkflowKey == networkPaperWorkflow {
+			err = checkNetworkCitations(document.Content, sources)
+		} else {
+			err = checkWorkflowCitations(document.Content, sources, run.WorkflowKey == reviewWorkflow)
+		}
+		if err != nil {
 			return "", invalidWorkflowArtifact(err.Error())
 		}
 	}

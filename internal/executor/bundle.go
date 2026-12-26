@@ -273,6 +273,15 @@ func (l *Locator) probeOne(
 				}
 				exe = nodeSt.Executable
 				script = fullEntry
+			} else if runtime.GOOS != "windows" {
+				if _, err := exec.LookPath(exe); err != nil {
+					return EngineStatus{
+						ComponentID: id,
+						Status:      "missing",
+						Source:      "bundled",
+						Message:     fmt.Sprintf("内置组件 %s 无法执行，请检查文件权限。", id),
+					}
+				}
 			}
 
 			ver := strings.TrimSpace(comp.Version)

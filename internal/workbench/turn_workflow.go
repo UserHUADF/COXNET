@@ -209,6 +209,8 @@ func dispatchTurnWorkflow(ctx context.Context, tx *sql.Tx, turnID string, record
 	queued, err := confirmWorkflowInTx(ctx, tx, projectID, turnID, record, models, true, execReady)
 	// These conditions are checked before the workflow writes its run and queue receipt.
 	switch {
+	case errors.Is(err, errModelUnavailable):
+		record.Message = "请先配置工作流执行模型，再确认运行。"
 	case errors.Is(err, errReviewSources):
 		record.Message = "请先在项目文献库核验并保存文献，再确认运行。"
 	case errors.Is(err, errWorkflowCheckpoint):

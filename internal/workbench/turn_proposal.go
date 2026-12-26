@@ -149,7 +149,7 @@ func parseTurnProposal(arguments json.RawMessage, workflow *workflowProposalReco
 
 var errInvalidTaskProposal = errors.New("model proposed an invalid research task")
 
-func insertTurnProposal(ctx context.Context, tx *sql.Tx, turnID string, proposal turnProposal, editModel modelSnapshot) (string, bool, error) {
+func insertTurnProposal(ctx context.Context, tx *sql.Tx, turnID string, proposal turnProposal, editModel modelSnapshot, planReady bool) (string, bool, error) {
 	kind, inputs := "", "[]"
 	selections := proposal.editSelections
 	var sources []taskInput
@@ -197,7 +197,10 @@ func insertTurnProposal(ctx context.Context, tx *sql.Tx, turnID string, proposal
 	}
 	// The conversation has seen only version metadata. Reading these excerpts needs approval.
 	if kind != focusedResearchTask && (mode == turnModeConfirmSteps || mode == turnModeAuto) {
-		canAutoQueue := true
+		canAutoQueue := planReady || kind == manuscriptCheckTask
+		if len(selections) != 0 {
+			canAutoQueue = editModel.Model != ""
+		}
 		if kind != manuscriptCheckTask && kind != experimentComparisonTask {
 			if err := checkProjectModelRunBudget(ctx, tx, projectID); errors.Is(err, errModelRunBudgetExceeded) {
 				canAutoQueue = false

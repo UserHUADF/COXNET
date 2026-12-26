@@ -49,6 +49,7 @@ const (
 	experimentWorkflow   = "experiment-v2"
 	reviewWorkflow       = "literature-v1"
 	paperWorkflow        = "paper-v1"
+	networkPaperWorkflow = "complex-network-v1"
 	topicWorkflow        = "topic-v1"
 	proposalWorkflowV1   = "proposal-v1"
 	proposalWorkflow     = "proposal-v2"
@@ -108,6 +109,7 @@ var workflowStages = map[string][]workflowStage{
 	patentDisclosureWorkflowV1:     patentDisclosureStages(false),
 	patentDisclosureWorkflow:       patentDisclosureStages(true),
 	fullResearchWorkflow:           expandedWorkflowStages(fullResearchWorkflow),
+	networkPaperWorkflow:           networkPaperStages(),
 	chinesePaperWorkflow:           expandedWorkflowStages(chinesePaperWorkflow),
 	humanitiesPaperWorkflow:        expandedWorkflowStages(humanitiesPaperWorkflow),
 	thesisWorkflow:                 expandedWorkflowStages(thesisWorkflow),
@@ -130,7 +132,7 @@ func patentDisclosureStages(withFigures bool) []workflowStage {
 }
 
 func defaultTemplateCheckpoints(workflow string) bool {
-	return isSoftwareRegistrationWorkflow(workflow) || isPatentWorkflow(workflow)
+	return workflow == networkPaperWorkflow || isSoftwareRegistrationWorkflow(workflow) || isPatentWorkflow(workflow)
 }
 
 func softwareRegistrationStages(programPrompt string) []workflowStage {

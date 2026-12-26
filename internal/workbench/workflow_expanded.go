@@ -51,6 +51,7 @@ type workflowEvidenceTask struct {
 }
 
 type workflowRunConfig struct {
+	networkTable
 	SkippedSteps    []string               `json:"skippedSteps,omitempty"`
 	MaxStepRetries  int                    `json:"maxStepRetries,omitempty"`
 	ContestID       string                 `json:"contestId,omitempty"`
@@ -185,7 +186,7 @@ func applyWorkflowRunConfig(ctx context.Context, tx *sql.Tx, projectID, baseOpti
 	if err != nil {
 		return "", err
 	}
-	if len(skipped) == 0 && req.MaxStepRetries == 0 && contest == nil && len(stepOrder) == 0 && len(evidenceTasks) == 0 {
+	if len(skipped) == 0 && req.MaxStepRetries == 0 && contest == nil && len(stepOrder) == 0 && len(evidenceTasks) == 0 && req.networkFile == nil {
 		return baseOptionsJSON, nil
 	}
 	merged := make(map[string]any)
@@ -206,6 +207,15 @@ func applyWorkflowRunConfig(ctx context.Context, tx *sql.Tx, projectID, baseOpti
 	if contest != nil {
 		merged["contestId"] = contest.ID
 		merged["language"] = contest.Language
+	}
+	if file := req.networkFile; file != nil {
+		merged["networkVersionId"] = file.VersionID
+		merged["networkPath"] = file.Path
+		merged["networkSHA256"] = file.SHA256
+		merged["networkDirected"] = req.NetworkDirected
+		if req.NetworkOptions != (networkOptions{}) {
+			merged["networkOptions"] = req.NetworkOptions
+		}
 	}
 	if len(evidenceTasks) > 0 {
 		merged["evidenceTaskIds"] = req.EvidenceTaskIDs
@@ -371,7 +381,7 @@ func isExpandedWorkflow(key string) bool {
 
 func expandedWorkflowUsesLiterature(key string) bool {
 	switch key {
-	case fullResearchWorkflow, chinesePaperWorkflow, humanitiesPaperWorkflow, thesisWorkflow, existingMaterialsWorkflow:
+	case fullResearchWorkflow, networkPaperWorkflow, chinesePaperWorkflow, humanitiesPaperWorkflow, thesisWorkflow, existingMaterialsWorkflow:
 		return true
 	default:
 		return false

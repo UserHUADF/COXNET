@@ -28,6 +28,13 @@ func ValidateBaseURL(raw string) (*url.URL, error) {
 	return base, nil
 }
 
+// SameModelOrigin checks whether a stored credential can be reused at another endpoint.
+func SameModelOrigin(a, b string) bool {
+	ua, errA := ValidateBaseURL(a)
+	ub, errB := ValidateBaseURL(b)
+	return errA == nil && errB == nil && strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+}
+
 // FetchModels queries the OpenAI-compatible GET /models endpoint.
 // If the given baseURL does not end with /v1 and fails (e.g. HTML SPA or 404),
 // it automatically retries with /v1 appended.

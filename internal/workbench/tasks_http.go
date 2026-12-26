@@ -23,9 +23,10 @@ type researchTasks struct {
 }
 
 type taskPage struct {
-	Items           []Task `json:"items"`
-	NextCursor      string `json:"nextCursor,omitempty"`
-	ModelConfigured bool   `json:"modelConfigured"`
+	Items                   []Task `json:"items"`
+	NextCursor              string `json:"nextCursor,omitempty"`
+	ModelConfigured         bool   `json:"modelConfigured"`
+	SelectionEditConfigured bool   `json:"selectionEditConfigured"`
 }
 
 func (api researchTasks) register(mux *http.ServeMux) {
@@ -115,7 +116,12 @@ func (api researchTasks) list(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, "list tasks", err)
 		return
 	}
-	page := taskPage{Items: items, ModelConfigured: api.model != nil || api.store.AnyExecutorConfigured(ctx, projectID)}
+	roles := api.store.configuredExecutorRoles(ctx, projectID)
+	page := taskPage{
+		Items:                   items,
+		ModelConfigured:         api.model != nil || roles[executor.RoleWorkflowExecute].Configured,
+		SelectionEditConfigured: api.model != nil || roles[executor.RoleSelectionEdit].Configured,
+	}
 	if len(items) > limit {
 		page.NextCursor = strconv.FormatInt(items[limit-1].ordinal, 10)
 		page.Items = items[:limit]
@@ -193,8 +199,7 @@ func (api researchTasks) apply(w http.ResponseWriter, r *http.Request, req taskR
 	if execEditModel, _ := api.store.ExecutorRoleModelInfo(r.Context(), req.ProjectID, executor.RoleSelectionEdit); execEditModel != "" {
 		req.editModel = modelSnapshot{Model: execEditModel}
 	}
-	modelConfigured := api.model != nil || api.store.AnyExecutorConfigured(r.Context(), req.ProjectID)
-	task, applied, err := api.store.applyTaskRequest(r.Context(), req, modelConfigured)
+	task, applied, err := api.store.applyTaskRequest(r.Context(), req, api.model != nil)
 	switch {
 	case errors.Is(err, errInvalidTaskSource):
 		writeError(w, http.StatusUnprocessableEntity, "INVALID_TASK_SOURCE", "请选择此项目中已完成的对话。")

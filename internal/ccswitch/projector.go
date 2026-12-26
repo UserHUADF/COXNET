@@ -168,6 +168,7 @@ func projectCodexHome(req ProjectRequest, authMode, resolvedModel string) (Proje
 		resolvedModel = "gpt-5.2"
 	}
 
+	env := map[string]string{"CODEX_HOME": configDir}
 	var tomlBuilder strings.Builder
 	if strings.TrimSpace(req.PeerMCPURL) != "" {
 		fmt.Fprintf(&tomlBuilder, "experimental_use_rmcp_client = true\n")
@@ -190,6 +191,7 @@ func projectCodexHome(req ProjectRequest, authMode, resolvedModel string) (Proje
 		fmt.Fprintf(&tomlBuilder, "base_url = %s\n", quoteTOML(proxyV1))
 		fmt.Fprintf(&tomlBuilder, "wire_api = %s\n", quoteTOML(wireAPI))
 		fmt.Fprintf(&tomlBuilder, "env_key = \"OPENAI_API_KEY\"\n")
+		env["OPENAI_API_KEY"] = req.EphemeralToken
 
 		authBytes, err := json.MarshalIndent(map[string]string{
 			"OPENAI_API_KEY": req.EphemeralToken,
@@ -213,7 +215,7 @@ func projectCodexHome(req ProjectRequest, authMode, resolvedModel string) (Proje
 
 	return ProjectResult{
 		ConfigDir:     configDir,
-		Env:           map[string]string{"CODEX_HOME": configDir},
+		Env:           env,
 		ResolvedModel: resolvedModel,
 		AuthMode:      authMode,
 	}, nil

@@ -416,6 +416,7 @@ func enrichBindingWithProfile(b *ExecutorRoleBinding, profiles []ccswitch.Profil
 
 type UpsertRoutingSlotInput struct {
 	Role              executor.Role       `json:"role"`
+	Reset             bool                `json:"reset,omitempty"`
 	Engine            executor.EngineKind `json:"engine"`
 	AppType           string              `json:"appType,omitempty"`
 	CCSwitchProfileID string              `json:"ccswitchProfileId"`
@@ -447,9 +448,23 @@ func (s *Store) SaveExecutorRouting(ctx context.Context, projectID string, slots
 	defer tx.Rollback()
 
 	now := time.Now().UTC().Format(createdAtLayout)
+	seen := make(map[executor.Role]bool)
 	for _, item := range slots {
 		if !executor.ValidRoleOrSlot(item.Role) {
 			return nil, errors.New("不支持的执行器角色槽位: " + string(item.Role))
+		}
+		if seen[item.Role] {
+			return nil, errors.New("同一角色只能提交一次: " + string(item.Role))
+		}
+		seen[item.Role] = true
+		if item.Reset {
+			if strings.TrimSpace(item.CCSwitchProfileID) != "" {
+				return nil, errors.New("重置角色时不能同时绑定档案")
+			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM executor_routing WHERE project_id = ? AND role = ?", projectID, item.Role); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		if !executor.ValidEngineKind(item.Engine) {
 			return nil, errors.New("不支持的执行引擎类型: " + string(item.Engine))
@@ -464,6 +479,10 @@ func (s *Store) SaveExecutorRouting(ctx context.Context, projectID string, slots
 		}
 		if !ccswitch.ValidAppType(appType) {
 			return nil, ccswitch.ErrInvalidAppType
+		}
+		if (item.Engine == executor.EngineClaudeCLI && appType != ccswitch.AppClaude) ||
+			(item.Engine == executor.EngineCodexCLI && appType != ccswitch.AppCodex) {
+			return nil, errors.New("执行引擎与供应商档案类型不匹配")
 		}
 		profID := strings.TrimSpace(item.CCSwitchProfileID)
 		if profID != "" {

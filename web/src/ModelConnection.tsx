@@ -5,6 +5,7 @@ import {
   connectionModelLabels,
   discoverAvailableModels,
   readModelConnection,
+  sameBaseOrigin,
   saveModelConnectionConfig,
   testModelConnection,
 } from './modelConnectionApi'
@@ -27,26 +28,17 @@ type DiscoverState =
   | { kind: 'ready'; report: ModelDiscoverResult }
   | { kind: 'error'; message: string }
 
-export function ModelConnection() {
+type ModelConnectionProps = { revision: number; onChanged: () => void }
+
+export function ModelConnection(props: ModelConnectionProps) {
   const locale = useLocale()
   const [open, setOpen] = useState(false)
   return <details className="model-connection" onToggle={(event) => {
     if (event.target === event.currentTarget) setOpen(event.currentTarget.open)
   }}>
     <summary>{t(locale, 'section.modelConnection')}</summary>
-    {open && <ConnectionDetails />}
+    {open && <ConnectionDetails {...props} />}
   </details>
-}
-
-function sameBaseOrigin(a?: string, b?: string): boolean {
-  if (!a || !b) return false
-  try {
-    const ua = new URL(a.trim())
-    const ub = new URL(b.trim())
-    return ua.protocol === ub.protocol && ua.host.toLowerCase() === ub.host.toLowerCase()
-  } catch {
-    return false
-  }
 }
 
 function formatLatency(ms?: number) {
@@ -54,7 +46,7 @@ function formatLatency(ms?: number) {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`
 }
 
-function ConnectionDetails() {
+function ConnectionDetails({ revision, onChanged }: ModelConnectionProps) {
   const locale = useLocale()
   const id = useId()
   const testErrorId = `${id}-error`
@@ -133,6 +125,7 @@ function ConnectionDetails() {
       }, signal)
       signal.throwIfAborted()
       setConfig({ kind: 'ready', status: updated })
+      onChanged()
       setBaseUrl(updated.baseUrl ?? '')
       setModelName(updated.model ?? '')
       setReasoningEffort(updated.reasoningEffort ?? '')
@@ -171,6 +164,7 @@ function ConnectionDetails() {
       }, signal)
       signal.throwIfAborted()
       setConfig({ kind: 'ready', status: updated })
+      onChanged()
       setBaseUrl('')
       setApiKey('')
       setModelName('')
@@ -271,7 +265,7 @@ function ConnectionDetails() {
   const visibleModels = onlyAvailable && availableModels.length > 0 ? availableModels : discoveredModels
 
   return <div className="model-connection-body">
-    <ExecutorRoutingConsole />
+    <ExecutorRoutingConsole revision={revision} onChanged={onChanged} />
     <details className="model-capability-catalog">
       <summary>兼容单网关快速配置（自动同步至 CC-Switch 默认档案）</summary>
       <div className="model-catalog-body">

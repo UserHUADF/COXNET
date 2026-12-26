@@ -191,10 +191,23 @@
 .workflow-controls { display: grid; gap: 0.75rem; justify-items: start; }
 .workflow-controls > .field { inline-size: min(100%, 32rem); min-inline-size: 0; }
 .workflow-controls > .field:has(textarea),
+.workflow-controls > .network-inputs,
 .workflow-controls > .workflow-topic-requirements,
 .workflow-controls > .workflow-step-order,
 .workflow-controls > .workflow-artifact-history,
 .workflow-controls > .create-form { inline-size: 100%; min-inline-size: 0; }
+.network-inputs, .network-inputs .workflow-artifact-page { grid-template-columns: minmax(0, 1fr); }
+.network-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 0.625rem;
+}
+.network-options > .field { min-inline-size: 0; }
+.network-snapshots { overflow-x: auto; margin-block-start: 0.5rem; }
+.network-snapshots table { inline-size: 100%; font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.network-snapshots :is(th, td) { padding: 0.3125rem 0.5rem; text-align: end; white-space: nowrap; border-block-end: 1px solid var(--line); }
+.network-results { margin: 0.625rem 0 0; contain: inline-size; }
+.network-results img { display: block; inline-size: 100%; block-size: auto; }
 .workflow-actions:has(> .field) { align-items: end; }
 .workflow-actions > .field { flex: 1 1 12rem; max-inline-size: 18rem; min-inline-size: 0; }
 .workflow-actions > .field :is(input, select) {

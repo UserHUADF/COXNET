@@ -7,13 +7,96 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
+
+func TestAutomaticReviewWaitsOnlyWhenRevisionIsNeeded(t *testing.T) {
+	ctx := t.Context()
+	store, handler := setupHermeticExecutorStore(t)
+	project, _, err := store.createProject(ctx, createProjectInput{RequestID: "study", Title: "Study", TemplateID: "paper"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := store.saveWorkspaceDocument(ctx, project.ProjectID, "paper.md", "", "结论绝对正确。")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, "DELETE FROM executor_routing WHERE role <> ?", executor.RoleBlindReview); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := store.ExecutorRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	rt.RegisterAdapter(executor.NewMockAdapter(func(ctx context.Context, inv executor.AdapterInvocation, emit func(executor.ExecEvent)) (executor.AdapterOutput, error) {
+		calls.Add(1)
+		output := `{"score":6,"summary":"限定范围","findings":[{"line":1,"quote":"结论绝对正确。","severity":"major","finding":"表述过于绝对","suggestion":"限定结论范围"}]}`
+		if inv.Spec.Role == executor.RoleRevision {
+			output = `{"edits":[{"line":1,"replacement":"该结论在本样本中成立。"}]}`
+		} else if strings.Contains(inv.Spec.UserPrompt, "审稿轮次：2") {
+			output = `{"score":9,"summary":"范围明确","findings":[]}`
+		}
+		return executor.AdapterOutput{FinalText: output}, os.WriteFile(filepath.Join(inv.Sandbox.OutDir, "deliverable.md"), []byte(output), 0o600)
+	}))
+	base := projectsPath + "/" + project.ProjectID + "/files/versions/" + doc.VersionID + "/automatic-reviews"
+	start := func(id string, rounds, target int) automaticReview {
+		t.Helper()
+		rec := doTestJSON(t, handler, http.MethodPost, base, map[string]any{
+			"requestId": id, "maxRounds": rounds, "targetScore": target, "target": "Study",
+		})
+		var started automaticReview
+		if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &started) != nil {
+			t.Fatal(rec.Body)
+		}
+		store.tasks.wg.Wait()
+		review, err := readAutomaticReview(ctx, store.db, project.ProjectID, started.ReviewID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return review
+	}
+	if got := start("single", 1, 8); got.StopReason != automaticReviewMaxRounds {
+		t.Fatalf("single round: %+v", got)
+	}
+	if got := start("target", 2, 6); got.StopReason != automaticReviewTargetMet {
+		t.Fatalf("early completion: %+v", got)
+	}
+	waiting := start("needs-revision", 2, 8)
+	if waiting.Status != taskInterrupted || !strings.Contains(waiting.Message, "修订") || len(waiting.Rounds) != 1 {
+		t.Fatalf("missing revision role: %+v", waiting)
+	}
+	retryPath := base + "/" + waiting.ReviewID + "/retry"
+	retry := map[string]any{"requestId": "resume", "expectedRevision": waiting.Revision}
+	if rec := doTestJSON(t, handler, http.MethodPost, retryPath, retry); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "修订") {
+		t.Fatalf("retry without revision role: %d %s", rec.Code, rec.Body)
+	}
+	if _, err := store.SaveExecutorRouting(ctx, project.ProjectID, []UpsertRoutingSlotInput{
+		{Role: executor.RoleWorkflowExecute, Engine: executor.EngineMock, CCSwitchProfileID: "cl-main"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doTestJSON(t, handler, http.MethodPost, retryPath, retry); rec.Code != http.StatusAccepted {
+		t.Fatal(rec.Body)
+	}
+	store.tasks.wg.Wait()
+	done, err := readAutomaticReview(ctx, store.db, project.ProjectID, waiting.ReviewID)
+	if err != nil || done.StopReason != automaticReviewTargetMet || len(done.Rounds) != 2 || calls.Load() != 5 {
+		t.Fatalf("resume with inherited revision role: %+v (%v), calls=%d", done, err, calls.Load())
+	}
+	_, trace := store.ReadTaskTraceSnapshot(project.ProjectID, waiting.ReviewID)
+	if len(trace) < 2 || trace[len(trace)-2].Role != string(executor.RoleRevision) || trace[len(trace)-1].Role != string(executor.RoleBlindReview) {
+		t.Fatalf("expected revision followed by blind review on resume, got %+v", trace)
+	}
+}
 
 func TestAutomaticReviewResumesSavedRoundAndPreservesOriginal(t *testing.T) {
 	const target = "水文研究报告"

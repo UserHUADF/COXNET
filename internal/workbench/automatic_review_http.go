@@ -127,8 +127,13 @@ func (api manuscriptReviews) retryAutomaticReview(w http.ResponseWriter, r *http
 	if execModel, _ := api.store.ExecutorRoleModelInfo(r.Context(), projectID, executor.RoleBlindReview); execModel != "" {
 		effectiveModel = modelSnapshot{Model: execModel}
 	}
+	revisionReady := api.model != nil || api.store.IsExecutorRoleConfigured(r.Context(), projectID, executor.RoleRevision)
 	review, applied, err := api.store.retryAutomaticReview(r.Context(), projectID, r.PathValue("versionId"), r.PathValue("reviewId"),
-		input.RequestID, input.ExpectedRevision, effectiveModel)
+		input.RequestID, input.ExpectedRevision, effectiveModel, revisionReady)
+	if errors.Is(err, errRevisionModelUnavailable) {
+		writeError(w, http.StatusServiceUnavailable, "REVISION_MODEL_UNAVAILABLE", err.Error())
+		return
+	}
 	api.respondAutomaticReview(w, r, projectID, review, applied, err)
 }
 

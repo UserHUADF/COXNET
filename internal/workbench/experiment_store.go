@@ -93,6 +93,7 @@ type WorkflowScope struct {
 }
 
 type WorkflowRun struct {
+	networkTable
 	RunID               string                 `json:"runId"`
 	WorkflowKey         string                 `json:"workflowKey"`
 	ProjectTitle        string                 `json:"projectTitle,omitempty"`
@@ -135,6 +136,7 @@ type WorkflowRun struct {
 
 type WorkflowStep struct {
 	Key             string                  `json:"key"`
+	TaskID          string                  `json:"taskId,omitempty"`
 	Title           string                  `json:"title"`
 	Status          string                  `json:"status"`
 	Message         string                  `json:"message,omitempty"`
@@ -142,6 +144,7 @@ type WorkflowStep struct {
 	ArtifactName    string                  `json:"artifactName,omitempty"`
 	ArtifactSize    *int64                  `json:"artifactSize,omitempty"`
 	ArtifactCount   int                     `json:"artifactCount,omitempty"`
+	NetworkResults  bool                    `json:"networkResults,omitempty"`
 	Rerunnable      bool                    `json:"rerunnable,omitempty"`
 	Source          *workflowArtifactSource `json:"source,omitempty"`
 	Model           string                  `json:"model,omitempty"`
@@ -169,6 +172,10 @@ type workflowRequest struct {
 	StepOrder        []string          `json:"stepOrder"`
 	MaxStepRetries   int               `json:"maxStepRetries"`
 	EvidenceTaskIDs  []string          `json:"evidenceTaskIds"`
+	NetworkVersionID string            `json:"networkVersionId,omitempty"`
+	NetworkDirected  bool              `json:"networkDirected,omitempty"`
+	NetworkOptions   networkOptions    `json:"networkOptions,omitzero"`
+	networkFile      *WorkspaceFile
 	ModelID          string            `json:"modelId"`
 	StepModelIDs     map[string]string `json:"stepModelIds"`
 	sourceTurnID     string
@@ -244,6 +251,7 @@ func readWorkflow(ctx context.Context, tx *sql.Tx, projectID, runID string) (Wor
 	run.StepOrder = runCfg.StepOrder
 	run.MaxStepRetries = runCfg.MaxStepRetries
 	run.EvidenceTasks = runCfg.EvidenceTasks
+	run.networkTable = runCfg.networkTable
 	if run.MaxStepRetries == 0 {
 		run.MaxStepRetries = defaultMaxStepRetries
 	}
@@ -306,11 +314,12 @@ func readWorkflow(ctx context.Context, tx *sql.Tx, projectID, runID string) (Wor
 		if index == run.step {
 			run.stepTaskID = id
 		}
-		step.Status, step.Message = status, message
+		step.TaskID, step.Status, step.Message = id, status, message
 		if status == taskSucceeded {
 			step.ArtifactID = id
 			step.ArtifactName = workflowArtifactFilename(run.WorkflowKey, stages[index])
 			step.ArtifactSize = &size
+			step.NetworkResults = run.WorkflowKey == networkPaperWorkflow && step.Key == "baseline" && topicData != ""
 			if source.VersionID != "" {
 				step.Source = &source
 			}
@@ -343,6 +352,13 @@ func readWorkflow(ctx context.Context, tx *sql.Tx, projectID, runID string) (Wor
 }
 
 func (s *Store) applyWorkflow(ctx context.Context, projectID, action string, req workflowRequest, modelReady bool) (WorkflowRun, bool, error) {
+	if action == workflowStart && req.NetworkVersionID != "" {
+		file, _, err := s.validateNetworkFile(ctx, projectID, req.NetworkVersionID, req.NetworkDirected, req.NetworkOptions, false)
+		if err != nil {
+			return WorkflowRun{}, false, err
+		}
+		req.networkFile = &file
+	}
 	execReady := s.IsExecutorRoleConfigured(ctx, projectID, "workflow_execute")
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -511,7 +527,8 @@ func applyWorkflowInTxWithExecutor(ctx context.Context, tx *sql.Tx, projectID, a
 	if !execReady && queuesWork && current.modelConnection != "" && current.modelConnection != req.models.option(defaultModelID).connection {
 		return WorkflowRun{}, false, errWorkflowModelConnection
 	}
-	if queuesWork {
+	// Match automatic advancement: a local step never spends a model call.
+	if queuesWork && stages[current.step].prompt != "" {
 		if err := checkProjectModelRunBudget(ctx, tx, projectID); err != nil {
 			return WorkflowRun{}, false, err
 		}
@@ -735,8 +752,8 @@ func (s *Store) finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID st
 		checkpoints := workflowCheckpoints(templateCheckpoints, mode)
 		switch hitlState.Mode {
 		case HITLModeGateAuto:
-			// Overnight autonomous mode auto-advances intermediate checkpoints unless SmartPause trips.
-			checkpoints = false
+			// An explicit per-step confirmation also requires a manual topic choice.
+			checkpoints = mode == turnModeConfirmAll
 		case HITLModeStepByStep:
 			checkpoints = true
 		}
@@ -760,27 +777,25 @@ func (s *Store) finishWorkflowStep(ctx context.Context, tx *sql.Tx, projectID st
 			status = workflowDone
 			step = len(stages) - 1
 		} else {
-			if hitlState.Mode == HITLModeGateAuto {
+			switch {
+			case checkpoints && key == topicWorkflow && step == topicShortlistStep:
+				status = workflowWaitingTopic
+			case end >= 0 && nextStep > end:
+				status = workflowRangeCompleted
+			case hitlState.Mode == HITLModeStepByStep || mode == turnModeConfirmAll || (checkpoints && stages[step].checkpoint):
+				status = workflowWaiting
+			default:
+				status = taskQueued
+			}
+			step = nextStep
+			// SmartPause only intercepts automatic advancement within the requested range.
+			if status == taskQueued && hitlState.Mode == HITLModeGateAuto {
 				if tripped, reason, msg := s.EvaluateSmartPause(ctx, tx, projectID, false); tripped {
 					status = workflowPaused
 					smartPauseReason = reason
 					smartPauseMsg = msg
 					s.recordSmartPauseTrip(projectID, reason, msg)
-					step = nextStep
 				}
-			}
-			if smartPauseReason == "" {
-				switch {
-				case checkpoints && key == topicWorkflow && step == topicShortlistStep:
-					status = workflowWaitingTopic
-				case end >= 0 && nextStep > end:
-					status = workflowRangeCompleted
-				case hitlState.Mode == HITLModeStepByStep || mode == turnModeConfirmAll || (checkpoints && stages[step].checkpoint):
-					status = workflowWaiting
-				default:
-					status = taskQueued
-				}
-				step = nextStep
 			}
 		}
 	}

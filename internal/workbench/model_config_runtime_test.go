@@ -119,6 +119,10 @@ func TestDynamicModelConfigAndDiscoverSecurity(t *testing.T) {
 	if !info.Configured || !info.HasAPIKey || !info.Persisted || info.Model != "alpha-ok" || info.ReasoningEffort != "medium" {
 		t.Fatalf("unexpected saved info: %+v", info)
 	}
+	profiles := doReq(http.MethodGet, "/api/v1/ccswitch/profiles", "", http.StatusOK)
+	if !strings.Contains(profiles, `"id":"legacy-env-default"`) || !strings.Contains(profiles, `"readOnly":true`) {
+		t.Fatal("updated model was not available to the executor")
+	}
 	scriptBytes, err := os.ReadFile(runScript)
 	if err != nil {
 		t.Fatal(err)
@@ -176,6 +180,9 @@ func TestDynamicModelConfigAndDiscoverSecurity(t *testing.T) {
 	}
 	if cleared.Configured || cleared.HasAPIKey {
 		t.Fatalf("expected cleared config, got %+v", cleared)
+	}
+	if strings.Contains(doReq(http.MethodGet, "/api/v1/ccswitch/profiles", "", http.StatusOK), `"id":"legacy-env-default"`) {
+		t.Fatal("cleared model is still available to the executor")
 	}
 	afterClear, _ := os.ReadFile(runScript)
 	if strings.Contains(string(afterClear), "RESEARCH_MODEL_") {

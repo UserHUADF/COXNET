@@ -37,8 +37,8 @@ func TestTemplatesExpansionCatalogAndContests(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes(), &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Items) != 21 {
-		t.Fatalf("expected 21 templates, got %d", len(catalog.Items))
+	if len(catalog.Items) != 22 {
+		t.Fatalf("expected 22 templates, got %d", len(catalog.Items))
 	}
 	byID := make(map[string]projectTemplate, len(catalog.Items))
 	for _, item := range catalog.Items {

@@ -24,7 +24,7 @@ export interface PublicEngineStatus {
 }
 
 export interface PublicCCSwitchStatus {
-  activeMode: string
+  activeMode: 'bundled' | 'shared_host'
   hostDbDetected: boolean
   totalProfiles: number
   configuredProfiles: number
@@ -58,6 +58,7 @@ export interface ExecutorStatusReport {
 export interface CCSwitchProfile {
   id: string
   appType: CCSwitchAppType
+  readOnly?: boolean
   name: string
   category?: string
   authMode: string
@@ -102,6 +103,7 @@ export interface ProbeProfileReport {
 
 export interface UpsertRoutingSlotInput {
   role: ExecutorRole
+  reset?: boolean
   engine: EngineKind
   appType?: CCSwitchAppType
   ccswitchProfileId: string

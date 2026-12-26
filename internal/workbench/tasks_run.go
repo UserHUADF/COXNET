@@ -47,7 +47,10 @@ func (s *Store) kickTaskQueue(projectID string, model *inference.Client) {
 		return
 	}
 	if existing := workers.active[projectID]; existing != nil {
-		existing.model = model
+		// An executor-only wakeup must not clear a live worker's fallback model.
+		if model != nil {
+			existing.model = model
+		}
 		return
 	}
 	if workers.active == nil {
@@ -73,8 +76,7 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 		// Hold the lock through the claim so cancellation can always find
 		// the new context and a concurrent confirmation cannot lose its wakeup.
 		claimCtx, stopClaim := context.WithTimeout(context.Background(), taskDBLimit)
-		modelConfigured := model != nil || s.AnyExecutorConfigured(claimCtx, projectID)
-		task, err := s.claimQueuedTask(claimCtx, projectID, modelConfigured)
+		task, err := s.claimQueuedTask(claimCtx, projectID, model != nil)
 		stopClaim()
 		if err != nil {
 			delete(workers.active, projectID)
@@ -162,6 +164,8 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 				message = "模型返回的评分或问题定位不符合要求，可重试此轮。"
 			case errors.Is(err, errAutomaticRevision):
 				message = "模型返回的修订不符合已审范围，可从该轮评审结果重试。"
+			case errors.Is(err, errRevisionModelUnavailable):
+				status, message = taskInterrupted, errRevisionModelUnavailable.Error()
 			}
 		}
 		if task.selectionEdit && status == taskFailed {

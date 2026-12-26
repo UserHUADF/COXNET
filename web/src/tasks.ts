@@ -38,6 +38,7 @@ export interface TaskPage {
   items: Task[]
   nextCursor?: string
   modelConfigured: boolean
+  selectionEditConfigured?: boolean
 }
 
 export interface ProposalInput {
@@ -106,6 +107,7 @@ function isTaskPage(value: unknown): value is TaskPage {
   return !!page && Array.isArray(page.items) && page.items.every(isTask)
     && (page.nextCursor === undefined || typeof page.nextCursor === 'string')
     && typeof page.modelConfigured === 'boolean'
+    && (page.selectionEditConfigured === undefined || typeof page.selectionEditConfigured === 'boolean')
 }
 
 function tasksPath(projectId: string) {

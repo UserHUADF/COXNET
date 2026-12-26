@@ -64,16 +64,21 @@ function ArtifactList({ projectId, runId, stepKey, stepTitle, bundleSelection, s
 
   return <div className="workflow-artifact-page">
     {page.items.length > 0 && <ul className="workflow-artifact-list" aria-label={en ? `${localizedStep} artifact versions` : `${localizedStep}成果版本`}>
-      {page.items.map(({ artifactId, createdAt, current, name, size, source }, index) => {
+      {page.items.map(({ artifactId, createdAt, current, name, size, source, networkResults }, index) => {
         const date = formatLocaleDate(locale, createdAt, 'medium')
         const label = current ? (en ? 'Current Artifact' : '当前成果') : (en ? 'Past Artifact' : '历史成果')
+        const path = workflowArtifactPath(projectId, runId, stepKey, artifactId)
         const versionLabelId = `${id}-version-${index}`
         return <li key={artifactId} data-workflow-artifact-id={artifactId}>
           <span className="workflow-note" id={versionLabelId}>{label} · <time dateTime={createdAt}>{date}</time></span>
-          <a className="workflow-download" href={workflowArtifactPath(projectId, runId, stepKey, artifactId)}
+          <a className="workflow-download" href={path}
             aria-label={en ? `Download ${label} version ${localizedStep} ${date}` : `下载${label}版本 ${localizedStep} ${date}`} download>
             {en ? 'Download Version' : '下载此版本'}
           </a>
+          {networkResults && <>
+            <a className="workflow-download" href={`${path}/network.svg`} aria-describedby={versionLabelId} download>SVG</a>
+            <a className="workflow-download" href={`${path}/network.csv`} aria-describedby={versionLabelId} download>CSV</a>
+          </>}
           <WorkspaceArtifactBundleAdd artifactId={artifactId} name={name} size={size} selection={bundleSelection} />
           {softwarePdfEnabled && isSoftwarePdfStep(stepKey) && (
             <WorkflowSoftwarePdfDownload projectId={projectId} runId={runId} stepKey={stepKey} stepTitle={localizedStep}

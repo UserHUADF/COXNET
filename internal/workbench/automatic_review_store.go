@@ -250,7 +250,7 @@ func (s *Store) startAutomaticReview(ctx context.Context, projectID, versionID, 
 	return review, true, tx.Commit()
 }
 
-func (s *Store) retryAutomaticReview(ctx context.Context, projectID, versionID, id, requestID string, revision int, model modelSnapshot) (automaticReview, bool, error) {
+func (s *Store) retryAutomaticReview(ctx context.Context, projectID, versionID, id, requestID string, revision int, model modelSnapshot, revisionReady bool) (automaticReview, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return automaticReview{}, false, err
@@ -284,6 +284,9 @@ func (s *Store) retryAutomaticReview(ctx context.Context, projectID, versionID, 
 	}
 	if err := review.checkReviewRetry(model); err != nil {
 		return automaticReview{}, false, err
+	}
+	if !revisionReady && review.hasCurrentRound() && review.roundStopReason() == "" {
+		return automaticReview{}, false, errRevisionModelUnavailable
 	}
 	if err := checkProjectModelRunBudget(ctx, tx, projectID); err != nil {
 		return automaticReview{}, false, err

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 )
@@ -39,7 +40,7 @@ type Sandbox struct {
 
 func MaterializeSandbox(cfg SandboxConfig, spec TaskSpec) (*Sandbox, error) {
 	runID := strings.TrimSpace(spec.RunID)
-	if runID == "" || strings.ContainsAny(runID, `/\:*?"<>|`) || strings.Contains(runID, "..") {
+	if runID == "" || runID == "." || strings.ContainsAny(runID, `/\:*?"<>|`) || strings.Contains(runID, "..") {
 		return nil, errors.New("invalid executor runId")
 	}
 	if strings.TrimSpace(cfg.RunsRootDir) == "" {
@@ -50,11 +51,12 @@ func MaterializeSandbox(cfg SandboxConfig, spec TaskSpec) (*Sandbox, error) {
 	}
 
 	rawRunDir := filepath.Join(cfg.RunsRootDir, runID)
-	if err := os.RemoveAll(rawRunDir); err != nil {
-		restoreWritableTree(rawRunDir)
-		_ = os.RemoveAll(rawRunDir)
+	err := os.Mkdir(rawRunDir, 0o700)
+	if errors.Is(err, fs.ErrExist) {
+		// A retry must not replace another attempt's active workspace.
+		rawRunDir, err = os.MkdirTemp(cfg.RunsRootDir, runID+"-")
 	}
-	if err := os.MkdirAll(rawRunDir, 0o700); err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("create run sandbox dir: %w", err)
 	}
 	runDir := ResolveSafeSandboxPath(rawRunDir)
@@ -442,12 +444,12 @@ func (s *Sandbox) Cleanup() error {
 
 func restoreWritableTree(root string) {
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+		if err != nil || d.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
 		if d.IsDir() {
 			_ = os.Chmod(path, 0o700)
-		} else {
+		} else if runtime.GOOS == "windows" {
 			_ = os.Chmod(path, 0o600)
 		}
 		return nil
@@ -471,8 +473,8 @@ func linkOrCopyReadOnly(src, dst string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file", src)
 	}
-	// If source is already read-only (0444), hard-linking is zero-copy and safe across concurrent sandboxes.
-	if info.Mode().Perm()&0o222 == 0 {
+	// Windows cleanup must clear the read-only bit. Never do so on a shared inode.
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o222 == 0 {
 		if err := os.Link(src, dst); err == nil {
 			return nil
 		}

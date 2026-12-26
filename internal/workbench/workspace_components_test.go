@@ -32,8 +32,16 @@ func TestWorkspaceComponentsReportConfigurationAndReadiness(t *testing.T) {
 			t.Fatalf("component check returned %d: %s", response.Code, response.Body)
 		}
 		for _, pathValue := range []string{config.WordPython, config.SoftwarePDFFont, config.LatexBin, config.ScriptPython, config.DocxRenderer} {
-			if pathValue != "" && strings.Contains(response.Body.String(), filepath.Base(pathValue)) {
-				t.Fatalf("component check exposed a deployment path %q: %s", filepath.Base(pathValue), response.Body)
+			if pathValue == "" {
+				continue
+			}
+			// Installed binaries can share a name with a component ID such as script.python.
+			base := filepath.Base(pathValue)
+			isFixture := strings.HasPrefix(base, "secret-") || strings.HasPrefix(base, "missing-")
+			encoded, _ := json.Marshal(pathValue)
+			if strings.Contains(response.Body.String(), string(encoded[1:len(encoded)-1])) ||
+				(isFixture && strings.Contains(response.Body.String(), base)) {
+				t.Fatalf("component check exposed a deployment path %q: %s", base, response.Body)
 			}
 		}
 		var result workspaceComponentReport

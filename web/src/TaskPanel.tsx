@@ -23,6 +23,7 @@ const taskDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeSty
 const turnSourceNotice = '确认运行后，用户原话、部分回复和当时引用的资料节选会发送给研究模型。'
 
 export interface TaskPanelSync {
+  modelRevision: number
   updates: Task[]
   onTaskChanged: (task: Task) => void
   onReviewAppliedFile?: (file: FileRecord) => void
@@ -331,6 +332,7 @@ export function TaskPanel({ projectId, sourceTurnId, initialInstruction = '', pr
   const [localTasks, setTasks] = useState<Task[]>([])
   const [cursor, setCursor] = useState<string>()
   const [configured, setConfigured] = useState<boolean>()
+  const [editConfigured, setEditConfigured] = useState(false)
   const [loading, setLoading] = useState(true)
   const [olderPending, setOlderPending] = useState(false)
   const [queueError, setQueueError] = useState('')
@@ -368,6 +370,7 @@ export function TaskPanel({ projectId, sourceTurnId, initialInstruction = '', pr
   const acceptPage = useCallback((page: TaskPage) => {
     setTasks((current) => mergeTasks(current, page.items))
     setConfigured(page.modelConfigured)
+    setEditConfigured(page.selectionEditConfigured ?? page.modelConfigured)
     setQueueError('')
     const proposedTask = proposedTaskId && page.items.find((task) => task.taskId === proposedTaskId)
     if (proposedTask) onTaskChanged?.(proposedTask)
@@ -388,7 +391,7 @@ export function TaskPanel({ projectId, sourceTurnId, initialInstruction = '', pr
       if (!controller.signal.aborted) setLoading(false)
     })
     return () => controller.abort()
-  }, [acceptPage, projectId, proposedTaskId, reload, sourceTurnId])
+  }, [acceptPage, projectId, proposedTaskId, reload, sourceTurnId, sync?.modelRevision])
 
   useEffect(() => {
     if (!taskLink) return
@@ -439,7 +442,7 @@ export function TaskPanel({ projectId, sourceTurnId, initialInstruction = '', pr
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [hasActiveTasks, projectId, sourceTurnId])
+  }, [hasActiveTasks, projectId, sourceTurnId, sync?.modelRevision])
 
   useEffect(() => () => {
     submission.current?.abort()
@@ -479,7 +482,8 @@ export function TaskPanel({ projectId, sourceTurnId, initialInstruction = '', pr
       ? mutation.taskKind === 'experiment-comparison'
       : mutation.task.kind === 'manuscript-check' || mutation.task.kind === 'experiment-comparison'
     if (submission.current) return
-    if (!localTask && (configured === undefined || (mutation.kind === 'confirm' && !configured))) return
+    if (!localTask && configured === undefined) return
+    if (!localTask && mutation.kind === 'confirm' && !(mutation.task.kind === 'selection-edit' ? editConfigured : configured)) return
     const key = mutation.kind === 'propose' ? 'propose' : `${mutation.kind}:${mutation.task.taskId}`
     const controller = new AbortController()
     const focusControl = document.activeElement
@@ -539,7 +543,7 @@ export function TaskPanel({ projectId, sourceTurnId, initialInstruction = '', pr
       }
       const refreshConflict = inputChanged || code === 'REVISION_CONFLICT'
         || (editing && (code === 'TASK_STATE_CONFLICT' || code === 'REQUEST_ID_CONFLICT'))
-      if (code === 'MODEL_UNAVAILABLE') setConfigured(false)
+      if (code === 'MODEL_UNAVAILABLE') setReload((value) => value + 1)
       if (!editing && !(mutation.kind === 'confirm' && inputChanged)) setActionError(message)
       if (mutation.kind !== 'propose' && refreshConflict) {
         if (!inputChanged) changeAttempts.current.delete(key)
@@ -652,7 +656,7 @@ export function TaskPanel({ projectId, sourceTurnId, initialInstruction = '', pr
       </div>}
       {tasks.length > 0 && <ol className="task-list" aria-label="研究计划任务">
         {tasks.map((task) => <TaskCard key={task.taskId} task={task} projectId={projectId}
-          statusId={`${panelId}-${task.taskId}`} modelConfigured={configured === true} pending={pending}
+          statusId={`${panelId}-${task.taskId}`} modelConfigured={task.kind === 'selection-edit' ? editConfigured : configured === true} pending={pending}
           onAction={mutate} showSourceLink={!sourceTurnId} refreshVersion={reload}
           onReviewAppliedFile={sync?.onReviewAppliedFile} onReportSaved={onReportSaved} />)}
       </ol>}

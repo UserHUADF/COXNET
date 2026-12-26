@@ -28,6 +28,7 @@ type taskExecScope struct {
 	taskID                string
 	role                  executor.Role
 	stepKey               string
+	networkEvidence       string
 	language              string
 	forbidModelID         string
 	waiveAdversarial      bool
@@ -85,51 +86,33 @@ func isExplicitlyBoundRole(bindings []ExecutorRoleBinding, target ExecutorRoleBi
 // and authenticated profile for `role` on `projectID`. In legacy unit tests that only inject `*inference.Client`
 // without saving `executor_routing`, this deterministically returns false even if the host has `~/.codex/auth.json`.
 func (s *Store) IsExecutorRoleConfigured(ctx context.Context, projectID string, role executor.Role) bool {
-	if !s.hasStoredExecutorRouting(ctx, projectID) {
-		return false
-	}
-	bindings, err := s.ListExecutorRouting(ctx, projectID)
-	if err != nil {
-		return false
-	}
-	for _, b := range bindings {
-		if b.Role == role {
-			return isExplicitlyBoundRole(bindings, b)
-		}
-	}
-	return false
+	return s.configuredExecutorRoles(ctx, projectID)[role].Configured
 }
 
 func (s *Store) AnyExecutorConfigured(ctx context.Context, projectID string) bool {
+	return len(s.configuredExecutorRoles(ctx, projectID)) != 0
+}
+
+func (s *Store) configuredExecutorRoles(ctx context.Context, projectID string) map[executor.Role]ExecutorRoleBinding {
 	if !s.hasStoredExecutorRouting(ctx, projectID) {
-		return false
+		return nil
 	}
 	bindings, err := s.ListExecutorRouting(ctx, projectID)
 	if err != nil {
-		return false
+		return nil
 	}
+	ready := make(map[executor.Role]ExecutorRoleBinding)
 	for _, b := range bindings {
 		if isExplicitlyBoundRole(bindings, b) {
-			return true
+			ready[b.Role] = b
 		}
 	}
-	return false
+	return ready
 }
 
 func (s *Store) ExecutorRoleModelInfo(ctx context.Context, projectID string, role executor.Role) (modelName, engineName string) {
-	if !s.hasStoredExecutorRouting(ctx, projectID) {
-		return "", ""
-	}
-	bindings, err := s.ListExecutorRouting(ctx, projectID)
-	if err != nil {
-		return "", ""
-	}
-	for _, b := range bindings {
-		if b.Role == role && isExplicitlyBoundRole(bindings, b) {
-			return b.ResolvedModel, string(b.Engine)
-		}
-	}
-	return "", ""
+	b := s.configuredExecutorRoles(ctx, projectID)[role]
+	return b.ResolvedModel, string(b.Engine)
 }
 
 var waiverRegistry struct {
@@ -275,13 +258,21 @@ func (s *Store) dispatchScopedExecutorTask(
 	}
 
 	_, engineName := s.ExecutorRoleModelInfo(ctx, projectID, scope.role)
-	if seq == 1 {
-		s.BeginTaskTrace(projectID, scope.taskID, engineName, string(scope.role))
-	}
+	s.BeginTaskTrace(projectID, scope.taskID, engineName, string(scope.role))
 
-	wsFiles, matMounts, stagedPIIDir, hasNetFiles := s.collectSandboxWorkspaceAndMaterials(ctx, projectID, true)
-	if stagedPIIDir != "" {
-		defer os.RemoveAll(stagedPIIDir)
+	// Network paper inputs are versioned. Keep raw node identifiers and later edits
+	// out of the model sandbox, including when the selected file is replaced.
+	var wsFiles []executor.VersionedFile
+	var matMounts []executor.MaterialMount
+	var hasNetFiles bool
+	var existingCitations []Citation
+	if scope.networkEvidence == "" {
+		var stagedPIIDir string
+		wsFiles, matMounts, stagedPIIDir, hasNetFiles = s.collectSandboxWorkspaceAndMaterials(ctx, projectID, true)
+		if stagedPIIDir != "" {
+			defer os.RemoveAll(stagedPIIDir)
+		}
+		existingCitations, _ = s.listCitations(ctx, projectID, 0, 300)
 	}
 
 	existingBB, _, _ := s.LoadProjectBlackboard(ctx, projectID)
@@ -290,8 +281,13 @@ func (s *Store) dispatchScopedExecutorTask(
 		bbBytes, _ = json.MarshalIndent(existingBB, "", "  ")
 	}
 
-	existingCitations, _ := s.listCitations(ctx, projectID, 0, 300)
-	var verifiedBytes []byte
+	verifiedBytes := []byte(scope.networkEvidence)
+	var frozenSources []reviewSource
+	if scope.networkEvidence != "" {
+		if err := json.Unmarshal(verifiedBytes, &frozenSources); err != nil {
+			return "", err
+		}
+	}
 	if len(existingCitations) > 0 {
 		type vItem struct {
 			CiteKey  string `json:"citeKey"`
@@ -337,7 +333,7 @@ func (s *Store) dispatchScopedExecutorTask(
 		ComplexityTier:      inferComplexityTierForStep(scope.stepKey),
 		ForbidModelID:       scope.forbidModelID,
 		WaiveAdversarial:    scope.waiveAdversarial,
-		AllowWebSearch:      sandboxPolicy != executor.SandboxNoTools,
+		AllowWebSearch:      sandboxPolicy != executor.SandboxNoTools && scope.networkEvidence == "",
 		EnablePeerMCP:       enablePeerMCP,
 		Skills:              skills,
 		SystemContract:      strings.TrimSpace(systemPrompt),
@@ -359,6 +355,14 @@ func (s *Store) dispatchScopedExecutorTask(
 		GateValidator: func(gCtx context.Context, sbx *executor.Sandbox, outputs map[string]executor.HarvestedFile) ([]string, error) {
 			var defects []string
 			outText := string(outputs["out/deliverable.md"].Content)
+			// Reject unfrozen citations before any side effects or a passing receipt.
+			if scope.networkEvidence != "" {
+				if strings.TrimSpace(outText) == "" {
+					defects = append(defects, "请将本阶段的正文写入 out/deliverable.md。")
+				} else if err := checkNetworkCitations(outText, frozenSources); err != nil {
+					defects = append(defects, err.Error())
+				}
+			}
 
 			// 1. Validate FAROS RevisionTickets anti-fabrication rule on revision steps!
 			if scope.role == executor.RoleRevision && scope.beforeRevisionMD != "" {
@@ -392,6 +396,8 @@ func (s *Store) dispatchScopedExecutorTask(
 				var cands []literature.CandidateCitation
 				if err := json.Unmarshal(discF.Content, &cands); err != nil {
 					defects = append(defects, "out/discovered-citations.json JSON 解析失败: "+err.Error())
+				} else if scope.networkEvidence != "" && len(cands) > 0 {
+					defects = append(defects, "本轮文献已固定，请移除 out/discovered-citations.json 中的新增来源。")
 				} else {
 					for i, cand := range cands {
 						cand.ClaimLines = collectCitingSentences(outText, cand.CiteKey, cand.DOI)

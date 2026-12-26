@@ -110,10 +110,8 @@ func (c conversation) reply(ctx context.Context, model *inference.Client, projec
 		Status:            "COMPLETED",
 		proposal:          proposal,
 		editModel:         editModel,
+		workflowModels:    c.workflowModels,
 		execWorkflowReady: c.store.IsExecutorRoleConfigured(ctx, project.ProjectID, executor.RoleWorkflowExecute),
-	}
-	if proposal.workflow != nil {
-		event.workflowModels = c.workflowModels
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		event.Status = "INTERRUPTED"

@@ -70,6 +70,8 @@ interface WorkflowArtifactSource {
 
 interface WorkflowStep extends WorkflowStepDefinition {
   status: keyof typeof stepStatusLabels
+  taskId?: string
+  networkResults?: boolean
   model?: string
   reasoningEffort?: string
   message?: string
@@ -83,6 +85,7 @@ interface WorkflowStep extends WorkflowStepDefinition {
 
 interface WorkflowArtifact {
   artifactId: string
+  networkResults?: boolean
   createdAt: string
   current: boolean
   name?: string
@@ -264,6 +267,13 @@ export interface WorkflowEvidenceTask {
   meanDifference: string
 }
 
+export interface NetworkOptions {
+  weightColumn?: number
+  timeColumn?: number
+  timeBins?: number
+  edgeBudget?: number
+}
+
 export interface WorkflowRun extends WorkflowRunSummary {
   workflowKey: string
   projectTitle?: string
@@ -288,6 +298,11 @@ export interface WorkflowRun extends WorkflowRunSummary {
   stepOrder?: string[]
   maxStepRetries?: number
   evidenceTasks?: WorkflowEvidenceTask[]
+  networkVersionId?: string
+  networkPath?: string
+  networkSHA256?: string
+  networkDirected?: boolean
+  networkOptions?: NetworkOptions
   scope: { startStep: string; endStep: string }
   steps: WorkflowStep[]
 }
@@ -319,6 +334,9 @@ export interface StartWorkflowInput {
   stepOrder?: string[]
   maxStepRetries?: number
   evidenceTaskIds?: string[]
+  networkVersionId?: string
+  networkDirected?: boolean
+  networkOptions?: NetworkOptions
   throughStep?: string
 }
 
@@ -387,6 +405,8 @@ function isStep(value: unknown): value is WorkflowStep {
     && (step.model === undefined || typeof step.model === 'string')
     && (step.reasoningEffort === undefined || typeof step.reasoningEffort === 'string')
     && (step.message === undefined || typeof step.message === 'string')
+    && (step.taskId === undefined || isPathId(step.taskId))
+    && (step.networkResults === undefined || typeof step.networkResults === 'boolean')
     && (step.artifactId === undefined || isPathId(step.artifactId))
     && isArtifactName(step.artifactName) && isArtifactSize(step.artifactSize)
     && (step.artifactCount === undefined || (Number.isSafeInteger(step.artifactCount) && step.artifactCount >= 0))
@@ -399,6 +419,7 @@ function isWorkflowArtifact(value: unknown): value is WorkflowArtifact {
   const artifact = value as Partial<WorkflowArtifact> | null
   return !!artifact && isPathId(artifact.artifactId) && typeof artifact.current === 'boolean'
     && typeof artifact.createdAt === 'string' && Number.isFinite(Date.parse(artifact.createdAt))
+    && (artifact.networkResults === undefined || typeof artifact.networkResults === 'boolean')
     && isArtifactName(artifact.name) && isArtifactSize(artifact.size)
     && (artifact.source === undefined || isArtifactSource(artifact.source))
 }
@@ -526,6 +547,15 @@ function isWorkflowEvidenceTask(value: unknown): value is WorkflowEvidenceTask {
     && typeof item.variantMean === 'string' && typeof item.meanDifference === 'string'
 }
 
+function isNetworkOptions(value: unknown): value is NetworkOptions {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const { weightColumn, timeColumn, timeBins, edgeBudget } = value as NetworkOptions
+  return [weightColumn, timeColumn].every((n) => n === undefined || n === 0 || (Number.isInteger(n) && n >= 3 && n <= 64))
+    && (!timeColumn || timeColumn !== weightColumn)
+    && (timeBins === undefined || timeBins === 0 || (Number.isInteger(timeBins) && timeBins >= 2 && timeBins <= 24))
+    && (edgeBudget === undefined || (Number.isSafeInteger(edgeBudget) && edgeBudget >= 0))
+}
+
 function isRun(value: unknown): value is WorkflowRun {
   const run = value as Partial<WorkflowRun> | null
   return !!run && typeof run.workflowKey === 'string' && typeof run.revision === 'number' && Number.isSafeInteger(run.revision)
@@ -537,6 +567,11 @@ function isRun(value: unknown): value is WorkflowRun {
     && (run.sourceCount === undefined || Number.isSafeInteger(run.sourceCount))
     && (run.targetPaperCount === undefined || Number.isSafeInteger(run.targetPaperCount))
     && (run.language === undefined || run.language === 'zh' || run.language === 'en')
+    && (run.networkVersionId === undefined || isPathId(run.networkVersionId))
+    && (run.networkPath === undefined || typeof run.networkPath === 'string')
+    && (run.networkSHA256 === undefined || (typeof run.networkSHA256 === 'string' && /^[a-f\d]{64}$/i.test(run.networkSHA256)))
+    && (run.networkDirected === undefined || typeof run.networkDirected === 'boolean')
+    && (run.networkOptions === undefined || isNetworkOptions(run.networkOptions))
     && (run.acceptedArtifactId === undefined || isPathId(run.acceptedArtifactId))
     && Array.isArray(run.steps) && run.steps.every(isStep)
     && (run.acceptStepKey === undefined || run.steps.some((step) => step.key === run.acceptStepKey))
@@ -573,6 +608,71 @@ function workflowPath(projectId: string) {
 
 export function getWorkflow(projectId: string, signal: AbortSignal) {
   return request(workflowPath(projectId), isSnapshot, { cache: 'no-store', signal })
+}
+
+export interface NetworkProfile {
+  nodes: number
+  edges: number
+  largest: number
+  header: boolean
+  rows: number
+  invalid: number
+  loops: number
+  duplicates: number
+  extra: number
+  baselineEligible: boolean
+  totalWeight: number
+  maxStrength: number
+  events: number
+  snapshots?: {
+    index: number
+    start: string
+    end: string
+    events: number
+    nodes: number
+    edges: number
+    largest: number
+    weight: number
+    retained: number
+  }[]
+}
+
+export function getNetworkProfile(projectId: string, versionId: string, sha256: string, directed: boolean,
+  options: NetworkOptions | undefined, signal: AbortSignal) {
+  const query = new URLSearchParams({ directed: String(directed) })
+  for (const [key, value] of Object.entries(options ?? {})) {
+    if (value !== undefined) query.set(key, String(value))
+  }
+  const path = `${workflowPath(projectId)}/network-profile/${encodeURIComponent(versionId)}?${query}`
+  const count = (n: number) => Number.isSafeInteger(n) && n >= 0
+  return request(path, (value): value is NetworkProfile => {
+    const profile = value as (NetworkProfile & { sha256: string; directed: boolean }) | null
+    return !!profile && profile.sha256 === sha256 && profile.directed === directed
+      && typeof profile.header === 'boolean' && typeof profile.baselineEligible === 'boolean'
+      && [profile.nodes, profile.edges, profile.largest, profile.rows, profile.invalid, profile.loops,
+        profile.duplicates, profile.extra, profile.events].every(count)
+      && [profile.totalWeight, profile.maxStrength].every((n) => Number.isFinite(n) && n >= 0)
+      && (profile.snapshots === undefined || (Array.isArray(profile.snapshots) && profile.snapshots.every((bin) =>
+        !!bin && typeof bin.start === 'string' && typeof bin.end === 'string' && Number.isFinite(bin.weight) && bin.weight >= 0
+        && [bin.index, bin.events, bin.nodes, bin.edges, bin.largest, bin.retained].every(count))))
+  }, { cache: 'no-store', signal })
+}
+
+export interface NetworkExperiment {
+  markdown: string
+  svg: string
+  csv: string
+}
+
+export function runNetworkExperiment(projectId: string, networkVersionId: string, networkDirected: boolean,
+  networkOptions: NetworkOptions | undefined, signal: AbortSignal) {
+  return request(`${workflowPath(projectId)}/network-experiment`, (value): value is NetworkExperiment => {
+    const result = value as Partial<NetworkExperiment> | null
+    return !!result && [result.markdown, result.svg, result.csv].every((part) => typeof part === 'string' && part.trim().length > 0)
+  }, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ networkVersionId, networkDirected, networkOptions }), signal,
+  })
 }
 
 export function listWorkflowRuns(projectId: string, signal: AbortSignal, cursor?: string) {

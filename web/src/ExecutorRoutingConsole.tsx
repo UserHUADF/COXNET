@@ -21,10 +21,11 @@ import type {
   UpsertRoutingSlotInput,
 } from './executorApi'
 import { errorMessage } from './projects'
+import { sameBaseOrigin } from './modelConnectionApi'
 
 const roleLabels: Readonly<Record<ExecutorRole, { title: string; hint: string }>> = {
   workflow_execute: {
-    title: '研究主执行（17 项工作流）',
+    title: '研究主执行（18 项工作流）',
     hint: '沙箱可读写，自动挂载领域 Skill、代码与自查脚本，支持双 CLI Peer MCP 互审。',
   },
   deep_execute: {
@@ -70,17 +71,19 @@ const orderedRoles: readonly ExecutorRole[] = [
   'multimodal',
 ]
 
-export function ExecutorRoutingConsole() {
+export function ExecutorRoutingConsole({ revision, onChanged }: { revision: number; onChanged: () => void }) {
   const id = useId()
   const [status, setStatus] = useState<ExecutorStatusReport | null>(null)
   const [profiles, setProfiles] = useState<CCSwitchProfile[]>([])
-  const [draftSlots, setDraftSlots] = useState<Record<string, UpsertRoutingSlotInput>>({})
+  const [changes, setChanges] = useState<Record<string, UpsertRoutingSlotInput>>({})
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState('')
   const [error, setError] = useState('')
   const [probeMsg, setProbeMsg] = useState<Record<string, { ok: boolean; text: string }>>({})
   const [reloadTick, setReloadTick] = useState(0)
+  const sharedHost = status?.ccswitch.activeMode === 'shared_host'
+  const profileEditingDisabled = busy || loading || !status || sharedHost
 
   // Profile editor form state
   const [showProfileForm, setShowProfileForm] = useState(false)
@@ -103,7 +106,6 @@ export function ExecutorRoutingConsole() {
         if (controller.signal.aborted) return
         setStatus(execReport)
         setProfiles(profReport.profiles)
-        setDraftSlots(buildDraftMap(execReport.routing))
         setError('')
       })
       .catch((cause: unknown) => {
@@ -113,45 +115,28 @@ export function ExecutorRoutingConsole() {
         if (!controller.signal.aborted) setLoading(false)
       })
     return () => controller.abort()
-  }, [reloadTick])
+  }, [reloadTick, revision])
 
-  function buildDraftMap(bindings: ExecutorRoleBinding[]): Record<string, UpsertRoutingSlotInput> {
-    const next: Record<string, UpsertRoutingSlotInput> = {}
-    for (const b of bindings) {
-      next[b.role] = {
-        role: b.role,
-        engine: b.engine === 'mock' ? 'claude-cli' : b.engine,
-        appType: b.appType,
-        ccswitchProfileId: b.ccswitchProfileId,
-        modelOverride: b.modelOverride ?? '',
-        maxTurns: b.maxTurns || 12,
-        allowWebSearch: b.allowWebSearch,
-      }
+  function draftSlot(binding: ExecutorRoleBinding): UpsertRoutingSlotInput {
+    if (changes[binding.role]) return changes[binding.role]
+    const inherited = binding.inheritedFrom === 'default' || binding.inheritedFrom === 'workflow_execute'
+    return {
+      role: binding.role,
+      engine: binding.engine === 'mock' ? 'claude-cli' : binding.engine,
+      appType: binding.appType,
+      ccswitchProfileId: inherited ? '' : binding.ccswitchProfileId,
+      modelOverride: inherited ? '' : binding.modelOverride ?? '',
+      maxTurns: binding.maxTurns,
+      allowWebSearch: binding.allowWebSearch,
     }
-    return next
   }
 
-  function updateSlot(role: ExecutorRole, patch: Partial<UpsertRoutingSlotInput>) {
-    setDraftSlots((prev) => {
-      const current = prev[role] ?? {
-        role,
-        engine: role === 'blind_review' ? 'codex-cli' : (role === 'selection_edit' || role === 'multimodal' ? 'direct-http' : 'claude-cli'),
-        appType: role === 'blind_review' ? 'codex' : 'claude',
-        ccswitchProfileId: '',
-        modelOverride: '',
-        maxTurns: role === 'selection_edit' || role === 'multimodal' ? 1 : 12,
-        allowWebSearch: role !== 'selection_edit' && role !== 'multimodal',
-      }
-      const next = { ...current, ...patch }
-      if (patch.engine === 'claude-cli') next.appType = 'claude'
-      if (patch.engine === 'codex-cli') next.appType = 'codex'
-      if (patch.ccswitchProfileId) {
-        const matched = profiles.find((p) => p.id === patch.ccswitchProfileId && (!next.appType || p.appType === next.appType))
-          ?? profiles.find((p) => p.id === patch.ccswitchProfileId)
-        if (matched) next.appType = matched.appType
-      }
-      return { ...prev, [role]: next }
-    })
+  function updateSlot(slot: UpsertRoutingSlotInput, patch: Partial<UpsertRoutingSlotInput>) {
+    const next = { ...slot, reset: false, ...patch }
+    if (patch.engine === 'claude-cli') next.appType = 'claude'
+    if (patch.engine === 'codex-cli') next.appType = 'codex'
+    if (patch.engine && next.appType !== slot.appType) next.ccswitchProfileId = ''
+    setChanges((prev) => ({ ...prev, [slot.role]: next }))
   }
 
   function openNewProfile(appType: CCSwitchAppType) {
@@ -182,7 +167,17 @@ export function ExecutorRoutingConsole() {
 
   async function submitProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy) return
+    if (profileEditingDisabled) return
+    const existing = profiles.find((profile) => profile.appType === profAppType && profile.id === profId.trim())
+    if (!editingExisting && existing) {
+      setError('该协议族已存在同名档案代号，请更换代号或通过“配置”编辑已有档案。')
+      return
+    }
+    const keepApiKey = !!existing?.hasApiKey && profAuthMode === 'api_key' && !profApiKey.trim()
+    if (keepApiKey && !sameBaseOrigin(profBaseUrl, existing.baseUrl)) {
+      setError('接口地址已更换，请重新填写新服务商的 API 密钥。')
+      return
+    }
     setBusy(true)
     setError('')
     setFeedback('')
@@ -194,7 +189,7 @@ export function ExecutorRoutingConsole() {
         authMode: profAuthMode,
         baseUrl: profAuthMode === 'official_login' ? '' : profBaseUrl.trim(),
         apiKey: profAuthMode === 'official_login' ? '' : profApiKey.trim(),
-        keepApiKey: editingExisting && profAuthMode === 'api_key' && profApiKey.trim() === '',
+        keepApiKey,
         model: profModel.trim(),
         wireApi: profAppType === 'codex' ? profWireApi : undefined,
         isCurrent: true,
@@ -202,7 +197,7 @@ export function ExecutorRoutingConsole() {
       setShowProfileForm(false)
       setProfApiKey('')
       setFeedback(`已保存 CC-Switch 档案「${profName.trim()}」（${profAppType}）。`)
-      setReloadTick((n) => n + 1)
+      onChanged()
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -231,7 +226,7 @@ export function ExecutorRoutingConsole() {
     try {
       await deleteCCSwitchProfile(p.appType, p.id)
       setFeedback(`已移除档案「${p.name}」。`)
-      setReloadTick((n) => n + 1)
+      onChanged()
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -261,7 +256,7 @@ export function ExecutorRoutingConsole() {
     try {
       await importHostCCSwitchProfiles()
       setFeedback('已从本机 ~/.cc-switch 导入供应商档案池。')
-      setReloadTick((n) => n + 1)
+      onChanged()
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -275,8 +270,11 @@ export function ExecutorRoutingConsole() {
     setError('')
     try {
       await setCCSwitchMode(share)
+      setChanges({})
+      setShowProfileForm(false)
+      setProfApiKey('')
       setFeedback(share ? '已切换为共享本机 ~/.cc-switch 数据库模式。' : '已切换为 Provena 隔离凭据库模式。')
-      setReloadTick((n) => n + 1)
+      onChanged()
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -285,12 +283,11 @@ export function ExecutorRoutingConsole() {
   }
 
   async function handleSaveRouting() {
-    if (busy) return
-    const slots = orderedRoles
-      .map((role) => draftSlots[role])
-      .filter((item): item is UpsertRoutingSlotInput => !!item && !!item.ccswitchProfileId)
-    if (slots.length === 0) {
-      setError('请先在上方保存至少一张已配置密钥的 CC-Switch 档案，并在路由矩阵中选择绑定。')
+    if (busy || loading) return
+    const slots = orderedRoles.map((role) => changes[role]).filter(Boolean)
+    const incomplete = slots.find((slot) => !slot.reset && !slot.ccswitchProfileId)
+    if (incomplete) {
+      setError(`请为“${roleLabels[incomplete.role].title}”选择与执行引擎匹配的档案。`)
       return
     }
     setBusy(true)
@@ -299,8 +296,9 @@ export function ExecutorRoutingConsole() {
     try {
       const updated = await saveExecutorRouting(slots)
       if (status) setStatus({ ...status, routing: updated.items })
-      setDraftSlots(buildDraftMap(updated.items))
-      setFeedback('已保存角色解耦路由矩阵，所有 CLI 沙箱任务与只读 Copilot 立即按新路由执行。')
+      setChanges({})
+      setFeedback('已保存角色路由设置。')
+      onChanged()
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -308,8 +306,11 @@ export function ExecutorRoutingConsole() {
     }
   }
 
-  const execSlot = draftSlots.workflow_execute
-  const reviewSlot = draftSlots.blind_review
+  const bindings = status?.routing ?? []
+  const workflowBinding = bindings.find((item) => item.role === 'workflow_execute')
+  const reviewBinding = bindings.find((item) => item.role === 'blind_review')
+  const execSlot = workflowBinding && draftSlot(workflowBinding)
+  const reviewSlot = reviewBinding && draftSlot(reviewBinding)
   const execModel = resolveSlotModel(execSlot, profiles)
   const reviewModel = resolveSlotModel(reviewSlot, profiles)
   const sameModelWarning = !!execModel && !!reviewModel && execModel.toLowerCase() === reviewModel.toLowerCase()
@@ -352,24 +353,25 @@ export function ExecutorRoutingConsole() {
         <div className="model-discover-header">
           <h4>1. CC-Switch 供应商档案池（{profiles.filter((p) => p.configured).length} 张可用 / 共 {profiles.length} 张）</h4>
           <div className="model-discover-item-actions">
-            <button type="button" className="button outline model-discover-btn" disabled={busy}
+            <button type="button" className="button outline model-discover-btn" disabled={profileEditingDisabled}
               onClick={() => openNewProfile('claude')}>+ 新增 Claude 档案</button>
-            <button type="button" className="button outline model-discover-btn" disabled={busy}
+            <button type="button" className="button outline model-discover-btn" disabled={profileEditingDisabled}
               onClick={() => openNewProfile('codex')}>+ 新增 Codex / OpenAI 档案</button>
             {status?.ccswitch.hostDbDetected && (
               <>
-                <button type="button" className="button outline model-discover-btn" disabled={busy}
+                <button type="button" className="button outline model-discover-btn" disabled={profileEditingDisabled}
                   onClick={() => void handleImportHost()}>导入本机 CC-Switch</button>
-                <button type="button" className="button outline model-discover-btn" disabled={busy}
-                  onClick={() => void handleToggleShareHost(status.ccswitch.activeMode !== 'host_shared')}>
-                  {status.ccswitch.activeMode === 'host_shared' ? '切换为隔离库' : '共享本机库'}
+                <button type="button" className="button outline model-discover-btn" disabled={busy || loading}
+                  onClick={() => void handleToggleShareHost(!sharedHost)}>
+                  {sharedHost ? '切换为隔离库' : '共享本机库'}
                 </button>
               </>
             )}
           </div>
         </div>
 
-        {showProfileForm && (
+        {sharedHost && <p className="model-connection-note">本机共享库只读，切换为隔离库后可编辑档案。</p>}
+        {showProfileForm && !sharedHost && (
           <form className="executor-profile-form" onSubmit={(e) => void submitProfile(e)}>
             <div className="model-config-grid">
               <div className="field">
@@ -409,7 +411,7 @@ export function ExecutorRoutingConsole() {
                   <div className="field">
                     <label htmlFor={`${id}-pkey`}>API 密钥</label>
                     <input id={`${id}-pkey`} type="password" value={profApiKey} disabled={busy}
-                      placeholder={editingExisting ? '留空保持原密钥不变' : '填写 API Token（仅驻留宿主内存代理）'}
+                      placeholder={editingExisting ? '同一服务商下留空可保留原密钥' : '填写 API Token（保存到本地隔离库）'}
                       autoComplete="new-password"
                       onChange={(e) => setProfApiKey(e.currentTarget.value)} />
                   </div>
@@ -465,14 +467,15 @@ export function ExecutorRoutingConsole() {
                 <div className="model-discover-item-actions">
                   <button type="button" className="button outline model-discover-btn" disabled={busy || !p.configured}
                     onClick={() => void handleProbe(p)}>测活</button>
-                  <button type="button" className="button outline model-discover-btn" disabled={busy}
+                  {p.readOnly && <span className="model-connection-note">运行时只读</span>}
+                  <button type="button" className="button outline model-discover-btn" disabled={profileEditingDisabled || p.readOnly}
                     onClick={() => openEditProfile(p)}>配置</button>
-                  {p.configured && (
+                  {p.configured && !p.readOnly && (
                     <button type="button" className="button outline model-discover-btn" disabled={busy}
                       title="仅在点击时将此档案同步到本机终端 ~/.claude 或 ~/.codex；Provena 沙箱运行本身无需改动宿主文件"
                       onClick={() => void handleActivateHost(p)}>设为终端默认</button>
                   )}
-                  <button type="button" className="button outline model-discover-btn" disabled={busy}
+                  <button type="button" className="button outline model-discover-btn" disabled={profileEditingDisabled || p.readOnly}
                     onClick={() => void handleDelete(p)}>删除</button>
                 </div>
               </li>
@@ -497,8 +500,10 @@ export function ExecutorRoutingConsole() {
         <div className="executor-routing-table">
           {orderedRoles.map((role) => {
             const meta = roleLabels[role]
-            const slot = draftSlots[role]
-            if (!slot) return null
+            const binding = bindings.find((item) => item.role === role)
+            if (!binding) return null
+            const slot = draftSlot(binding)
+            const needsProfile = !!changes[role] && !slot.reset && !slot.ccswitchProfileId
             const isDirectOnly = role === 'selection_edit' || role === 'multimodal'
             const candidateProfiles = profiles.filter((p) => {
               if (slot.engine === 'claude-cli') return p.appType === 'claude'
@@ -512,17 +517,28 @@ export function ExecutorRoutingConsole() {
                   <span className="model-connection-note">{meta.hint}</span>
                 </div>
                 <div className="executor-role-controls">
-                  <select aria-label={`${meta.title} 执行引擎`} value={slot.engine} disabled={busy}
-                    onChange={(e) => updateSlot(role, { engine: e.currentTarget.value as EngineKind })}>
+                  <select aria-label={`${meta.title} 执行引擎`} value={slot.engine} disabled={busy || loading}
+                    onChange={(e) => updateSlot(slot, { engine: e.currentTarget.value as EngineKind })}>
                     {!isDirectOnly && <option value="claude-cli">{engineLabels['claude-cli']}</option>}
                     {!isDirectOnly && <option value="codex-cli">{engineLabels['codex-cli']}</option>}
                     <option value="direct-http">{engineLabels['direct-http']}</option>
                   </select>
-                  <select aria-label={`${meta.title} 绑定档案`} value={slot.ccswitchProfileId} disabled={busy}
-                    onChange={(e) => updateSlot(role, { ccswitchProfileId: e.currentTarget.value })}>
-                    <option value="">-- 选择 CC-Switch 档案 --</option>
+                  <select aria-label={`${meta.title} 绑定档案`} disabled={busy || loading}
+                    value={slot.ccswitchProfileId ? `${slot.appType}:${slot.ccswitchProfileId}` : needsProfile ? 'pending' : ''}
+                    onChange={(e) => {
+                      const key = e.currentTarget.value
+                      const profile = candidateProfiles.find((p) => `${p.appType}:${p.id}` === key)
+                      updateSlot(slot, profile
+                        ? { appType: profile.appType, ccswitchProfileId: profile.id }
+                        : { ccswitchProfileId: '', modelOverride: '', reset: true })
+                    }}>
+                    <option value="">{binding.inheritedFrom === 'workflow_execute' ? '继承研究主执行' : '使用默认路由'}</option>
+                    {needsProfile && <option disabled value="pending">请选择与执行引擎匹配的档案</option>}
+                    {slot.ccswitchProfileId && !candidateProfiles.some((p) => p.id === slot.ccswitchProfileId && p.appType === slot.appType) && (
+                      <option disabled value={`${slot.appType}:${slot.ccswitchProfileId}`}>档案已失效，请重新选择</option>
+                    )}
                     {candidateProfiles.map((p) => (
-                      <option key={`${p.appType}:${p.id}`} value={p.id}>
+                      <option key={`${p.appType}:${p.id}`} value={`${p.appType}:${p.id}`}>
                         [{p.appType}] {p.name} ({p.model || '未指定模型'}{p.configured ? '' : ' · 待配密钥'})
                       </option>
                     ))}
@@ -530,8 +546,8 @@ export function ExecutorRoutingConsole() {
                   <input type="text" aria-label={`${meta.title} 覆盖模型名`}
                     placeholder="可选：覆盖模型名"
                     value={slot.modelOverride ?? ''}
-                    disabled={busy}
-                    onChange={(e) => updateSlot(role, { modelOverride: e.currentTarget.value })} />
+                    disabled={busy || loading}
+                    onChange={(e) => updateSlot(slot, { modelOverride: e.currentTarget.value })} />
                 </div>
               </div>
             )
@@ -539,7 +555,7 @@ export function ExecutorRoutingConsole() {
         </div>
 
         <div className="model-config-actions">
-          <button type="button" className="button primary" disabled={busy}
+          <button type="button" className="button primary" disabled={busy || loading || Object.keys(changes).length === 0}
             onClick={() => void handleSaveRouting()}>
             {busy ? '正在保存…' : '保存角色路由矩阵'}
           </button>
@@ -555,7 +571,6 @@ export function ExecutorRoutingConsole() {
 function resolveSlotModel(slot: UpsertRoutingSlotInput | undefined, profiles: CCSwitchProfile[]): string {
   if (!slot) return ''
   if (slot.modelOverride && slot.modelOverride.trim()) return slot.modelOverride.trim()
-  const matched = profiles.find((p) => p.id === slot.ccswitchProfileId && (!slot.appType || p.appType === slot.appType))
-    ?? profiles.find((p) => p.id === slot.ccswitchProfileId)
+  const matched = profiles.find((p) => p.id === slot.ccswitchProfileId && p.appType === slot.appType)
   return matched?.model?.trim() ?? ''
 }

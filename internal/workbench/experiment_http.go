@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -22,6 +23,11 @@ type workflows struct {
 func (api workflows) register(mux *http.ServeMux) {
 	path := projectsPath + "/{id}/workflow"
 	mux.HandleFunc("GET "+path, api.latest)
+	mux.HandleFunc("GET "+path+"/network-profile/{versionId}", api.networkProfile)
+	mux.HandleFunc("POST "+path+"/network-experiment", api.networkExperiment)
+	for _, format := range []string{"svg", "csv"} {
+		mux.HandleFunc("GET "+path+"/{runId}/steps/baseline/artifacts/{artifactId}/network."+format, api.networkExport(format))
+	}
 	mux.HandleFunc("POST "+path, api.change(workflowStart))
 	mux.HandleFunc("POST "+path+"/continue", api.change(workflowContinue))
 	mux.HandleFunc("POST "+path+"/pause", api.change(workflowPause))
@@ -40,6 +46,37 @@ func (api workflows) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+path+"/{runId}/steps/figures/artifacts/{artifactId}/svg/{figure}", api.patentFigureSVG)
 	mux.HandleFunc("GET "+path+"/{runId}/steps/figures/artifacts/{artifactId}/word", api.patentWord)
 	mux.HandleFunc("POST "+path+"/{runId}/manuscript", api.saveManuscript)
+}
+
+func (api workflows) networkProfile(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	direction := query.Get("directed")
+	if direction != "true" && direction != "false" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请选择边的方向。")
+		return
+	}
+	directed := direction == "true"
+	var opt networkOptions
+	for key, value := range map[string]*int{"weightColumn": &opt.WeightColumn, "timeColumn": &opt.TimeColumn, "timeBins": &opt.TimeBins, "edgeBudget": &opt.EdgeBudget} {
+		if query.Has(key) {
+			n, err := strconv.Atoi(query.Get(key))
+			if err != nil || len(query[key]) != 1 {
+				writeWorkflowError(w, "preview network", networkInputError("列号、时间窗数和删边预算须为整数。"))
+				return
+			}
+			*value = n
+		}
+	}
+	file, profile, err := api.store.validateNetworkFile(r.Context(), r.PathValue("id"), r.PathValue("versionId"), directed, opt, false)
+	if err != nil {
+		writeWorkflowError(w, "preview network", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		networkProfile
+		SHA256   string `json:"sha256"`
+		Directed bool   `json:"directed"`
+	}{profile, file.SHA256, directed})
 }
 
 func (api workflows) latest(w http.ResponseWriter, r *http.Request) {
@@ -164,7 +201,10 @@ func (api workflows) change(action string) http.HandlerFunc {
 }
 
 func writeWorkflowError(w http.ResponseWriter, actionLabel string, err error) {
+	var networkErr networkInputError
 	switch {
+	case errors.As(err, &networkErr):
+		writeError(w, http.StatusUnprocessableEntity, "INVALID_NETWORK_INPUT", networkErr.Error())
 	case errors.Is(err, errWorkflowStepModel):
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "请选择本模板中需要模型的步骤和可用的模型。")
 	case errors.Is(err, errWorkflowModelUnavailable):

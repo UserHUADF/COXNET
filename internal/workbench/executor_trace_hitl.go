@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -125,8 +124,6 @@ func (s *Store) writeProjectHITLStateDisk(st ProjectHITLState) error {
 	return os.WriteFile(dst, append(raw, '\n'), 0o600)
 }
 
-var ledgerRefutedRowPattern = regexp.MustCompile(`(?im)^\|[^|\n]+\|.*\b(?:refuted|falsified)\b.*\|$|^\|[^|\n]+\|.*(?:已推翻|已证伪|证伪).*\|$`)
-
 // EvaluateSmartPause checks the 4 circuit-breaker conditions in `gate-auto` overnight mode (§5.6 #3):
 //  1. Single-step deterministic gate warm repair failed 2 consecutive times (`gate_repair_exhausted`);
 //  2. A core claim in `research/claim-ledger.md` transitioned to `refuted` (`core_claim_refuted`);
@@ -142,7 +139,7 @@ func (s *Store) EvaluateSmartPause(ctx context.Context, q interface {
 	// Condition 2: Check whether claim-ledger.md records any refuted core claim.
 	if wf, err := currentWorkspaceFile(ctx, q, projectID, ProjectClaimLedgerPath); err == nil {
 		if raw, rErr := s.readObject(wf.SHA256); rErr == nil {
-			if ledgerRefutedRowPattern.Match(raw) {
+			if parseClaimLedgerMarkdown(string(raw)).Refuted > 0 {
 				return true, SmartPauseClaimRefuted, "SmartPause 智能熔断：核心主张账本检出「已推翻 / refuted」负结果，已挂起等待研究者拍板研究树转向分支。"
 			}
 		}
@@ -163,9 +160,8 @@ func (s *Store) EvaluateSmartPause(ctx context.Context, q interface {
 
 	// Condition 4: Check project model run budget >= 90% watermark.
 	var maxRuns, usedRuns int
-	if err := q.QueryRowContext(ctx, `SELECT p.max_model_runs,
-		(SELECT COUNT(*) FROM project_model_dispatches d WHERE d.project_id = p.project_id)
-		FROM projects p WHERE p.project_id = ?`, projectID).Scan(&maxRuns, &usedRuns); err == nil && maxRuns > 0 {
+	if err := q.QueryRowContext(ctx, `SELECT max_model_runs, model_runs_used FROM projects WHERE project_id = ?`,
+		projectID).Scan(&maxRuns, &usedRuns); err == nil && maxRuns > 0 {
 		threshold := max(1, (maxRuns*9+9)/10) // ceil(0.9 * maxRuns)
 		if usedRuns >= threshold {
 			return true, SmartPauseBudgetThreshold, fmt.Sprintf("SmartPause 智能熔断：项目模型调用水位（%d/%d）已触及 90%% 预算警戒线，已安全挂起。", usedRuns, maxRuns)
@@ -189,6 +185,7 @@ type activeTraceStream struct {
 	active      bool
 	engine      string
 	role        string
+	seq         int
 	events      []TraceEntry
 	subscribers map[chan TraceEntry]struct{}
 	doneCh      chan struct{}
@@ -234,6 +231,14 @@ func (s *Store) BeginTaskTrace(projectID, taskID, engine, role string) {
 	if s.traceHub.streams == nil {
 		s.traceHub.streams = make(map[string]*activeTraceStream)
 	}
+	if st := s.traceHub.streams[key]; st != nil {
+		s.traceHub.mu.Unlock()
+		// A review and its revisions share the task stream but may use different engines.
+		st.mu.Lock()
+		st.engine, st.role = engine, role
+		st.mu.Unlock()
+		return
+	}
 	st := &activeTraceStream{
 		active:      true,
 		engine:      engine,
@@ -241,12 +246,14 @@ func (s *Store) BeginTaskTrace(projectID, taskID, engine, role string) {
 		subscribers: make(map[chan TraceEntry]struct{}),
 		doneCh:      make(chan struct{}),
 	}
+	st.mu.Lock()
 	s.traceHub.streams[key] = st
 	s.traceHub.mu.Unlock()
 
 	logPath := s.traceLogFilePath(projectID, taskID)
 	_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
 	_ = os.Remove(logPath)
+	st.mu.Unlock()
 }
 
 func (s *Store) AppendTaskTrace(projectID, taskID string, ev executor.ExecEvent) {
@@ -261,28 +268,31 @@ func (s *Store) AppendTaskTrace(projectID, taskID string, ev executor.ExecEvent)
 	st := s.traceHub.streams[key]
 	s.traceHub.mu.Unlock()
 
-	var entry TraceEntry
-	if st != nil {
-		st.mu.Lock()
-		entry = TraceEntry{
-			Seq:    len(st.events) + 1,
-			TaskID: taskID,
-			Engine: st.engine,
-			Role:   st.role,
-			Event:  ev,
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.active {
+		return
+	}
+	st.seq++
+	entry := TraceEntry{
+		Seq:    st.seq,
+		TaskID: taskID,
+		Engine: st.engine,
+		Role:   st.role,
+		Event:  ev,
+	}
+	if len(st.events) == 500 {
+		st.events = st.events[1:]
+	}
+	st.events = append(st.events, entry)
+	for ch := range st.subscribers {
+		select {
+		case ch <- entry:
+		default:
 		}
-		if len(st.events) < 500 {
-			st.events = append(st.events, entry)
-		}
-		for ch := range st.subscribers {
-			select {
-			case ch <- entry:
-			default:
-			}
-		}
-		st.mu.Unlock()
-	} else {
-		entry = TraceEntry{Seq: 1, TaskID: taskID, Event: ev}
 	}
 
 	if raw, err := json.Marshal(entry); err == nil {
@@ -301,16 +311,15 @@ func (s *Store) EndTaskTrace(projectID, taskID string) {
 	}
 	key := traceStreamKey(projectID, taskID)
 	s.traceHub.mu.Lock()
+	defer s.traceHub.mu.Unlock()
 	st := s.traceHub.streams[key]
-	s.traceHub.mu.Unlock()
 	if st == nil {
 		return
 	}
 	st.mu.Lock()
-	if st.active {
-		st.active = false
-		close(st.doneCh)
-	}
+	st.active = false
+	close(st.doneCh)
+	delete(s.traceHub.streams, key)
 	st.mu.Unlock()
 }
 

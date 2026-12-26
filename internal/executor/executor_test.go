@@ -30,6 +30,9 @@ func TestHelperSubprocess(t *testing.T) {
 		return
 	}
 	switch mode {
+	case "oversize_output":
+		fmt.Println(strings.Repeat("x", 5<<20))
+		os.Exit(0)
 	case "inspect_and_call_proxy":
 		// 1. Dump environment and call loopback proxy using projected settings.json.
 		cfgDir := os.Getenv("CLAUDE_CONFIG_DIR")
@@ -103,6 +106,81 @@ func TestHelperSubprocess(t *testing.T) {
 	}
 }
 
+func TestManagedSubprocessOversizeLine(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestHelperSubprocess$")
+	cmd.Env = append(os.Environ(), "PROVENA_EXECUTOR_TEST_HELPER=oversize_output")
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	_, err = RunManagedSubprocess(ctx, cmd, t.TempDir(), 10*time.Second, nil)
+	if err == nil || !strings.Contains(err.Error(), "stdout") || ctx.Err() != nil {
+		t.Fatalf("expected a prompt stdout read error, got %v", err)
+	}
+}
+
+func TestSandboxCleanupPreservesExternalModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX file permissions")
+	}
+	root := t.TempDir()
+	material := filepath.Join(root, "source")
+	binary := filepath.Join(root, "cli")
+	for path, mode := range map[string]os.FileMode{material: 0o444, binary: 0o700} {
+		if err := os.WriteFile(path, []byte("fixture"), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sbx, err := MaterializeSandbox(SandboxConfig{RunsRootDir: root}, TaskSpec{
+		RunID: "run", ReadOnlyMaterials: []MaterialMount{{Name: "notes", ObjectPath: material}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(binary, filepath.Join(sbx.HomeDir, "cli")); err != nil {
+		t.Fatal(err)
+	}
+	if err := sbx.Cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	for path, mode := range map[string]os.FileMode{material: 0o444, binary: 0o700} {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != mode {
+			t.Errorf("cleanup changed %s, want %o: %v (%v)", path, mode, info, err)
+		}
+	}
+}
+
+func TestSandboxDuplicateRunDoesNotReplaceActiveWork(t *testing.T) {
+	cfg := SandboxConfig{RunsRootDir: t.TempDir()}
+	spec := TaskSpec{RunID: "same"}
+	first, err := MaterializeSandbox(cfg, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(first.WorkDir, "in-progress")
+	if err := os.WriteFile(marker, []byte("active"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second, err := MaterializeSandbox(cfg, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("duplicate run removed active work: %v", err)
+	}
+	if _, err := MaterializeSandbox(cfg, TaskSpec{RunID: "."}); err == nil {
+		t.Error("run ID must not resolve to the runs root")
+	}
+}
+
 func TestRuntimeLocatorManifestVerificationAndTamperDetection(t *testing.T) {
 	ctx := t.Context()
 	rtDir := filepath.Join(t.TempDir(), "runtime")
@@ -155,6 +233,15 @@ func TestRuntimeLocatorManifestVerificationAndTamperDetection(t *testing.T) {
 	claudeCmd, err := loc.ResolveCommand(ctx, ComponentClaudeCLI)
 	if err != nil || len(claudeCmd.PrefixArgs) != 1 || !strings.HasSuffix(claudeCmd.Executable, "node.exe") {
 		t.Fatalf("unexpected resolved claude command: %+v (%v)", claudeCmd, err)
+	}
+
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(filepath.Join(rtDir, "codex-cli", "codex.exe"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loc.ResolveCommand(ctx, ComponentCodexCLI); err == nil {
+			t.Error("non-executable CLI reported ready")
+		}
 	}
 
 	// Tamper with codex-cli binary -> must fail closed as "tampered".

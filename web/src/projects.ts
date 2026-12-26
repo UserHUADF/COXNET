@@ -13,6 +13,7 @@ export const templates = {
   experiment: '实验计划',
   automatic_review: '多轮审稿',
   full_research: '科研全流程',
+  complex_network: '复杂网络论文',
   chinese_paper: '中文论文',
   humanities_paper: '人文社科论文',
   thesis: '学位论文',

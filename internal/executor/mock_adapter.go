@@ -3,6 +3,8 @@ package executor
 import (
 	"bufio"
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -152,8 +154,8 @@ func RunManagedSubprocess(
 	defer cancelStop()
 
 	var earlyStop atomic.Bool
-	scanStream := func(name string, r interface{ Read([]byte) (int, error) }) chan struct{} {
-		done := make(chan struct{})
+	scanStream := func(name string, r io.Reader) <-chan error {
+		done := make(chan error, 1)
 		go func() {
 			defer close(done)
 			scanner := bufio.NewScanner(r)
@@ -166,6 +168,11 @@ func RunManagedSubprocess(
 					}
 				}
 			}
+			if err := scanner.Err(); err != nil {
+				// A producer can block forever writing to a pipe we stopped reading.
+				pg.Terminate()
+				done <- fmt.Errorf("read %s: %w", name, err)
+			}
 		}()
 		return done
 	}
@@ -173,9 +180,9 @@ func RunManagedSubprocess(
 	outDone := scanStream("stdout", stdoutPipe)
 	errDone := scanStream("stderr", stderrPipe)
 
+	// Wait closes both pipes, so drain them before reaping the child.
+	stdoutErr, stderrErr := <-outDone, <-errDone
 	waitErr := cmd.Wait()
-	<-outDone
-	<-errDone
 
 	if earlyStop.Load() {
 		pg.Terminate()
@@ -188,6 +195,12 @@ func RunManagedSubprocess(
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		pg.Terminate()
 		return false, ctxErr
+	}
+	if stdoutErr != nil {
+		return false, stdoutErr
+	}
+	if stderrErr != nil {
+		return false, stderrErr
 	}
 	return false, waitErr
 }

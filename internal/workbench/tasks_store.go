@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"research-agent/internal/executor"
 )
 
 const taskColumns = `ordinal, task_id, instruction, revision, status, created_at, message,
@@ -244,6 +246,10 @@ func (s *Store) listTasks(ctx context.Context, projectID, sourceTurnID string, b
 // Receipts share the same transaction as the state change. A replay returns
 // the current task before checking its revision or model availability.
 func (s *Store) applyTaskRequest(ctx context.Context, req taskRequest, modelConfigured bool) (Task, bool, error) {
+	var roles map[executor.Role]ExecutorRoleBinding
+	if !modelConfigured && req.Action == confirmTask {
+		roles = s.configuredExecutorRoles(ctx, req.ProjectID)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Task{}, false, err
@@ -304,7 +310,7 @@ func (s *Store) applyTaskRequest(ctx context.Context, req taskRequest, modelConf
 		if err != nil {
 			return Task{}, false, err
 		}
-		nextStatus, err = nextTaskStatus(task, req, modelConfigured)
+		nextStatus, err = nextTaskStatus(task, req, modelConfigured || roles[inferTaskExecutorRole(task)].Configured)
 		if err != nil {
 			return Task{}, false, err
 		}
@@ -418,7 +424,31 @@ func nextTaskStatus(task Task, req taskRequest, modelConfigured bool) (string, e
 	}
 }
 
+// Skip unavailable roles while retaining FIFO order among runnable tasks.
+func nextRunnableOrdinal(ctx context.Context, tx *sql.Tx, projectID string, modelConfigured bool, roles map[executor.Role]ExecutorRoleBinding) (int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT ordinal, kind, COALESCE(review_version_id, ''), automatic_review, finding_recheck, selection_edit
+		FROM tasks WHERE project_id = ? AND status = 'QUEUED' ORDER BY queued_seq, ordinal`, projectID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t Task
+		if err := rows.Scan(&t.ordinal, &t.Kind, &t.reviewVersionID, &t.automaticReview, &t.findingRecheck, &t.selectionEdit); err != nil {
+			return 0, err
+		}
+		if modelConfigured || t.Kind == manuscriptCheckTask || t.Kind == experimentComparisonTask || roles[inferTaskExecutorRole(t)].Configured {
+			return t.ordinal, nil
+		}
+	}
+	return 0, rows.Err()
+}
+
 func (s *Store) claimQueuedTask(ctx context.Context, projectID string, modelConfigured bool) (Task, error) {
+	var roles map[executor.Role]ExecutorRoleBinding
+	if !modelConfigured {
+		roles = s.configuredExecutorRoles(ctx, projectID)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Task{}, err
@@ -434,12 +464,14 @@ func (s *Store) claimQueuedTask(ctx context.Context, projectID string, modelConf
 		))`, selectionTaskChangedMessage, taskInputsChangedMessage, projectID, experimentComparisonTask, resumeComparisonTask); err != nil {
 		return Task{}, err
 	}
+	ordinal, err := nextRunnableOrdinal(ctx, tx, projectID, modelConfigured, roles)
+	if err != nil {
+		return Task{}, err
+	}
 	task, err := scanTask(tx.QueryRowContext(ctx, `UPDATE tasks SET status = 'RUNNING', revision = revision + 1
-		WHERE project_id = ? AND status = 'QUEUED' AND ordinal = (
-			SELECT ordinal FROM tasks WHERE project_id = ? AND status = 'QUEUED' AND (? OR `+tasksWithoutModel+`)
-			ORDER BY queued_seq, ordinal LIMIT 1
-		) AND NOT EXISTS (SELECT 1 FROM tasks WHERE project_id = ? AND status IN ('RUNNING', 'CANCELLING'))
-		RETURNING `+taskColumns, projectID, projectID, modelConfigured, projectID))
+		WHERE project_id = ? AND status = 'QUEUED' AND ordinal = ?
+		AND NOT EXISTS (SELECT 1 FROM tasks WHERE project_id = ? AND status IN ('RUNNING', 'CANCELLING'))
+		RETURNING `+taskColumns, projectID, ordinal, projectID))
 	if errors.Is(err, sql.ErrNoRows) {
 		if commitErr := tx.Commit(); commitErr != nil {
 			return Task{}, commitErr

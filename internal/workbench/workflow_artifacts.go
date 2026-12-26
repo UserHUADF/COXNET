@@ -10,14 +10,15 @@ import (
 )
 
 type workflowArtifactRecord struct {
-	ArtifactID string                  `json:"artifactId"`
-	CreatedAt  string                  `json:"createdAt"`
-	Current    bool                    `json:"current"`
-	Source     *workflowArtifactSource `json:"source,omitempty"`
-	Name       string                  `json:"name,omitempty"`
-	Size       *int64                  `json:"size,omitempty"`
-	ordinal    int64
-	markdown   string
+	ArtifactID     string                  `json:"artifactId"`
+	CreatedAt      string                  `json:"createdAt"`
+	Current        bool                    `json:"current"`
+	Source         *workflowArtifactSource `json:"source,omitempty"`
+	Name           string                  `json:"name,omitempty"`
+	Size           *int64                  `json:"size,omitempty"`
+	NetworkResults bool                    `json:"networkResults,omitempty"`
+	ordinal        int64
+	markdown       string
 }
 
 func workflowArtifactStep(ctx context.Context, db workspaceQuery, projectID, runID, key string) (int, string, error) {
@@ -84,7 +85,7 @@ func (api workflows) artifacts(w http.ResponseWriter, r *http.Request) {
 	}
 	const limit = 30
 	rows, err := api.store.db.QueryContext(ctx, `SELECT t.ordinal, t.task_id, t.created_at, t.workflow_superseded = 0,
-		COALESCE(v.version_id, ''), COALESCE(v.path, ''), COALESCE(v.sha256, ''), length(CAST(t.markdown AS BLOB))
+		COALESCE(v.version_id, ''), COALESCE(v.path, ''), COALESCE(v.sha256, ''), length(CAST(t.markdown AS BLOB)), t.workflow_topic_data <> ''
 		FROM tasks t LEFT JOIN workspace_versions v ON v.version_id = t.workflow_source_version_id AND v.project_id = t.project_id
 		WHERE t.project_id = ? AND t.workflow_run_id = ? AND t.workflow_step = ? AND t.status = 'SUCCEEDED'
 		AND (? = 0 OR t.ordinal < ?) ORDER BY t.ordinal DESC LIMIT ?`, projectID, runID, step, cursor, cursor, limit+1)
@@ -102,7 +103,7 @@ func (api workflows) artifacts(w http.ResponseWriter, r *http.Request) {
 		var source workflowArtifactSource
 		var size int64
 		if err := rows.Scan(&record.ordinal, &record.ArtifactID, &record.CreatedAt, &record.Current,
-			&source.VersionID, &source.Path, &source.SHA256, &size); err != nil {
+			&source.VersionID, &source.Path, &source.SHA256, &size, &record.NetworkResults); err != nil {
 			writeWorkflowArtifactError(w, err)
 			return
 		}
@@ -111,6 +112,7 @@ func (api workflows) artifacts(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		record.Name, record.Size = name, &size
+		record.NetworkResults = record.NetworkResults && name == workflowArtifactFilename(networkPaperWorkflow, workflowStage{key: "baseline"})
 		if source.VersionID != "" {
 			record.Source = &source
 		}

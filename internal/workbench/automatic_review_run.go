@@ -25,6 +25,24 @@ const (
 )
 
 var errAutomaticRevision = errors.New("model returned edits outside the reviewed lines")
+var errRevisionModelUnavailable = errors.New("已保存本轮审稿结果。请配置修订模型或可继承的工作流执行模型后重试。")
+
+func (review automaticReview) hasCurrentRound() bool {
+	return len(review.Rounds) > 0 && review.Rounds[len(review.Rounds)-1].VersionID == review.workVersion
+}
+
+func (review automaticReview) roundStopReason() string {
+	round := review.Rounds[len(review.Rounds)-1]
+	switch {
+	case round.Score >= float64(review.TargetScore):
+		return automaticReviewTargetMet
+	case len(review.Rounds) >= review.MaxRounds:
+		return automaticReviewMaxRounds
+	case len(round.Findings) == 0 || repeatedReviewFindings(review.Rounds):
+		return automaticReviewNoProgress
+	}
+	return ""
+}
 
 func (s *Store) runAutomaticReview(ctx context.Context, model *inference.Client, projectID, reviewID string) (taskResult, error) {
 	review, err := readAutomaticReview(ctx, s.db, projectID, reviewID)
@@ -42,7 +60,7 @@ func (s *Store) runAutomaticReview(ctx context.Context, model *inference.Client,
 		}
 		lines := strings.Split(doc.Content, "\n")
 		parentScope := execScopeFromContext(ctx)
-		if len(review.Rounds) == 0 || review.Rounds[len(review.Rounds)-1].VersionID != doc.VersionID {
+		if !review.hasCurrentRound() {
 			reviewCtx := ctx
 			if parentScope != nil {
 				genModel, _ := s.WorkspaceVersionGeneratorModel(ctx, projectID, doc.VersionID)
@@ -79,13 +97,8 @@ func (s *Store) runAutomaticReview(ctx context.Context, model *inference.Client,
 		round := review.Rounds[len(review.Rounds)-1]
 		tickets := CompileRevisionTickets(reviewID, round.Findings)
 		_ = s.SaveRevisionTickets(projectID, reviewID, tickets)
-		switch {
-		case round.Score >= float64(review.TargetScore):
-			return automaticReviewResult(review, automaticReviewTargetMet), nil
-		case len(review.Rounds) >= review.MaxRounds:
-			return automaticReviewResult(review, automaticReviewMaxRounds), nil
-		case len(round.Findings) == 0 || repeatedReviewFindings(review.Rounds):
-			return automaticReviewResult(review, automaticReviewNoProgress), nil
+		if reason := review.roundStopReason(); reason != "" {
+			return automaticReviewResult(review, reason), nil
 		}
 		revCtx := ctx
 		var revResolvedModel string
@@ -185,6 +198,9 @@ func reviseReviewedLines(ctx context.Context, model *inference.Client, round aut
 	}
 	input := fmt.Sprintf("补充评审标准：%q\n本轮评审意见：%s\n\n稿件正文：\n%s", criteria, findings, numberedManuscript(lines))
 	output, err := streamTaskMarkdownWithBudget(ctx, model, automaticRevisionPrompt, input, 4096)
+	if errors.Is(err, errModelUnavailable) {
+		return "", errRevisionModelUnavailable
+	}
 	if err != nil {
 		return "", err
 	}

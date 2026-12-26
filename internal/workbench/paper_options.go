@@ -26,6 +26,9 @@ type paperOptions struct {
 }
 
 func workflowStartSettings(ctx context.Context, tx *sql.Tx, projectID, key, action string, req workflowRequest) (string, int, error) {
+	if (req.NetworkVersionID != "" || req.NetworkDirected || req.NetworkOptions != (networkOptions{})) && (key != networkPaperWorkflow || action != workflowStart || req.networkFile == nil) {
+		return "", 0, networkInputError("请在复杂网络论文项目中选择已保存的边表版本后再启动。")
+	}
 	if isPatentWorkflow(key) && action == workflowStart {
 		if req.Paper != nil || req.Topic != nil || req.Proposal != nil || req.Course != nil || req.Software != nil || req.TargetPaperCount != 0 {
 			return "", 0, errPatentOptions
@@ -110,7 +113,7 @@ func workflowOptions(key, action string, input *paperOptions, topic *topicOption
 		body, err := json.Marshal(topicOptions{Requirements: requirements})
 		return string(body), err
 	}
-	if key != paperWorkflow || action != workflowStart {
+	if (key != paperWorkflow && key != networkPaperWorkflow) || action != workflowStart {
 		if input != nil {
 			return "", errPaperOptions
 		}
