@@ -31,7 +31,7 @@
 |---|---|---|---|---|
 | F01 首页、项目与草稿 | 部分验证 | 表单建项、对话草稿、材料交接、刷新补填、幂等定型、显示名及研究题目独立修改、检索和归档恢复有 Go 与 Chrome 记录。已验项目删除影响预览、存在运行中任务拒绝（`409 PROJECT_BUSY`）、修订冲突拒绝、标题确认事务级联删除及跨项目隔离；已验单项目归档 ZIP 导出、导入前清单与摘要预览、幂等重放导入隔离新项目与篡改摘要拒绝；`TestScenarioT01ConcurrentIdempotentCreateAndEdit` 已实跑 5 路并发同 `requestId` 唯一建项与冲突隔离。 [项目管理回归](<../internal/workbench/project_lifecycle_test.go#L13>) · [删除与归档回归](<../internal/workbench/project_archive_delete_test.go#L19>) · [T01 并发建项回归](<../internal/workbench/scenarios_comprehensive_test.go#L23>) · [草稿事务](<../internal/workbench/project_draft_store.go#L149>) | 补超大规模项目列表检索性能与高并发归档恢复演练。 | T01、T11 |
 | F02 研究资料 | 部分验证 | 已验逐项上传、同名版本、摘要、原件下载、文本及 Word 正文表格节选、PDF 分页与单页选文、按文件名子串检索与游标分页、单版本二次确认移除（不影响同名其他版本及他项目）、CSV/TSV 前 50 行个人敏感信息自动脱敏预览（手机号、身份证号、邮箱、银行卡号及敏感表头列），以及对话引用表格资料进入模型上下文前的自动脱敏；前端支持多文件上传失败保留清单并一键重试失败项。已新增代码/LaTeX/压缩包结构化专用预览（`structured-preview`）：支持 `.zip`/`.tar.gz`/`.tgz` 最多 100 项安全成员清单并拦截路径穿越条目，以及 `.tex`/`.bib`/`.py`/`.go`/`.ts`/`.tsx`/`.js`/`.json`/`.yaml`/`.yml` 带语言标识与前 200 行（上限 64 KiB UTF-8）行号预览，Go 与 Chrome 已联测。 [资料脱敏与移除回归](<../internal/workbench/material_pii_test.go#L13>) · [专用预览回归](<../internal/workbench/wave3b_test.go#L305>) · [引用校验](<../internal/workbench/turn_references.go#L37>) · [原图回归](<../internal/workbench/material_image_test.go#L15>) | 继续增补已有产物专用渲染预览与大型压缩包边界验收。 | T03、T12、T13 |
-| F03 模板与流程 | 部分验证 | 二十二种建项模板中，十八种具备有序工作流。复杂网络论文用本地模型桩跑通 15 步，覆盖边表与文献版本固定、配对回执、两次确认、重启续跑、修订稿保存和无边表理论稿。 [复杂网络回归](<../internal/workbench/network_workflow_test.go>)。加权重边聚合、时间窗边界、同预算删边和度保持零模型已做专项测试。Chrome 已验无模型独立运行、取消、超限提示、三种下载及工作流完成后的图表一致性。[实验接口](<../internal/workbench/network_experiment_test.go>) · [时序与权重](<../internal/workbench/network_profile_test.go>) · [删边](<../internal/workbench/network_intervention_test.go>) · [零模型](<../internal/workbench/network_null_test.go>)。在保留原有十三项模板不变基础上，新增科研全流程、中文论文、人文社科论文、学位论文、已有材料成稿、市场调查、数学建模竞赛（内置 22 项 2026 公开赛事规格与中英文交付提醒）和大数据竞赛八种工作流模板。Go 用本机模型桩已逐一跑通全部八种新增模板（数学建模美赛英文跨重启检查点、科研全流程跳步与核对、市场调查重试预算与成稿，以及中文论文、人文社科论文、学位论文、已有材料成稿与大数据竞赛各自完整工作流、检查点确认、独有交付核对报告与稿件保存工作区），使此前 21 种模板均有可复查回归证据；已支持工作流启动选项 `evidenceTaskIds` 校验本项目中已完成配对计算任务并将其报告摘要（含输入版本、SHA-256 与均值/平均差）固化注入本轮模型上下文，实现实验衔接执行（跨项目/重复 ID 返回 `422 INVALID_EVIDENCE_TASK`）；Chrome 核对二十一种模板、二十二项赛事选择与步骤展开。 [模板目录](<../internal/workbench/project_templates.go#L35>) · [模板扩展回归](<../internal/workbench/templates_expansion_test.go#L22>) · [实验衔接回归](<../internal/workbench/wave4c_test.go#L387>) · [课程回归](<../internal/workbench/workflow_course_test.go#L19>) | 补课程与学位模板的数据分析、出图和学校版式对接；继续逐项验证旧修订兼容性。 | T02、T04、T11 |
+| F03 模板与流程 | 部分验证 | 二十二种建项模板中，十八种具备有序工作流。复杂网络论文用本地模型桩跑通 15 步，覆盖边表与文献版本固定、配对回执、两次确认、重启续跑、修订稿保存和无边表理论稿。 [复杂网络回归](<../internal/workbench/network_workflow_test.go>)。加权重边聚合、时间窗边界、同预算删边和度保持零模型已做专项测试。Chrome 已验无模型独立运行、取消、超限提示、三种下载及工作流完成后的图表一致性。[实验接口](<../internal/workbench/network_experiment_test.go>) · [时序与权重](<../internal/netsci/profile_test.go>) · [删边](<../internal/netsci/intervention_test.go>) · [零模型](<../internal/netsci/null_test.go>)。在保留原有十三项模板不变基础上，新增科研全流程、中文论文、人文社科论文、学位论文、已有材料成稿、市场调查、数学建模竞赛（内置 22 项 2026 公开赛事规格与中英文交付提醒）和大数据竞赛八种工作流模板。Go 用本机模型桩已逐一跑通全部八种新增模板（数学建模美赛英文跨重启检查点、科研全流程跳步与核对、市场调查重试预算与成稿，以及中文论文、人文社科论文、学位论文、已有材料成稿与大数据竞赛各自完整工作流、检查点确认、独有交付核对报告与稿件保存工作区），使此前 21 种模板均有可复查回归证据；已支持工作流启动选项 `evidenceTaskIds` 校验本项目中已完成配对计算任务并将其报告摘要（含输入版本、SHA-256 与均值/平均差）固化注入本轮模型上下文，实现实验衔接执行（跨项目/重复 ID 返回 `422 INVALID_EVIDENCE_TASK`）；Chrome 核对二十一种模板、二十二项赛事选择与步骤展开。 [模板目录](<../internal/workbench/project_templates.go#L35>) · [模板扩展回归](<../internal/workbench/templates_expansion_test.go#L22>) · [实验衔接回归](<../internal/workbench/wave4c_test.go#L387>) · [课程回归](<../internal/workbench/workflow_course_test.go#L19>) | 补课程与学位模板的数据分析、出图和学校版式对接；继续逐项验证旧修订兼容性。 | T02、T04、T11 |
 | F04 自动运行 | 部分验证 | 已验检查点跨重启、区间执行、继续、跳步、下游重算和已有 Markdown 验收。已补齐建项三种起始方式（仅保存、立即启动工作流、进入对话协同）、工作流启动前自定义跳过可选步骤（`skippedSteps`）、自定义步骤顺序（`stepOrder`，持久化于 `options_json` 并校验硬前置依赖，破坏依赖返回 `422 INVALID_STEP_ORDER`，前端支持无硬依赖步骤上移/下移与恢复默认顺序）及单步失败重试预算（`maxStepRetries` 1–5，默认 2）。Go 核对 `collaborate` 自动设置 `CONFIRM`、预选跳过末步、`stepOrder` 合法重排与按自定义顺序执行及历史回读、硬依赖 422 拦截、`maxStepRetries=1` 超限返回 `WORKFLOW_RETRY_BUDGET_EXCEEDED`；Chrome 核对建项起始方式联动、步骤顺序调整与工作流面板自定义配置。 [队列停止回归](<../internal/workbench/task_queue_test.go#L18>) · [模板扩展回归](<../internal/workbench/templates_expansion_test.go#L127>) · [自定义顺序回归](<../internal/workbench/wave3b_test.go#L22>) | 补使用有效收据仅补后续环节，以及在真实长任务场景下联测失败重试预算。 | T01、T02、T03、T11 |
 | F05 对话协同 | 部分验证 | 五档协作已接入项目默认设置和单轮选择，Go 与 Chrome 已验证问答、任务卡、逐步确认、自动入队、模板检查点、聚焦研究和改稿验收。已新增数据库第 66 版项目级纯技术运行上限：`max_model_runs`（0 不限或 1–1000）与 `max_output_tokens`（0 默认 8192 或 256–32768），展示已消耗调用次数 `modelRunsUsed`。Go 核对 `max_output_tokens=512` 实际下发、超限返回 HTTP 429 `MODEL_RUN_BUDGET_EXCEEDED`、调高后恢复以及 v63→v66 升级与 v66 备份恢复；前端工作流面板与对话区在命中 `MODEL_RUN_BUDGET_EXCEEDED` 时展示清晰可操作提示并保留已完成步骤与输入草稿；Chrome 核对在项目管理设置 `maxModelRuns=1` 刷新持久保留。 [协同策略回归](<../internal/workbench/turn_policy_test.go#L18>) · [技术上限回归](<../internal/workbench/templates_expansion_test.go#L294>) | 补真实长流程多步自动推进遇上限暂停后的交互联测及有实质差异的协作例外场景。 | T01、T03、T11 |
 | F06 流式与恢复 | 部分验证 | 已验对话 SSE 按事件序号续读、刷新恢复、请求重放、停止后保留正文和重启后的中断状态。新增第 67 版 `project_events` 表与同事务公开事件写入（覆盖 `file.saved`、`task.updated`、`workflow.step`、`workflow.checkpoint`、`review.updated`、`script.updated`）及 `GET /api/v1/projects/{id}/events`（支持 JSON 快照与 SSE 流式模式、`after`/`Last-Event-ID` 单调游标续读、项目隔离与删除清理）；Go 已验游标分页、SSE 实时续读、无正文泄露、v66→v67 升级及 v67 备份恢复，Chrome 已验「项目活动事件」面板快照加载、保存新版后点击「同步新事件」按 `after` 游标增量追加及刷新回读去重。`bd46884`、`b35cf54`、`63e345e`。 [项目事件流](<../internal/workbench/project_events.go#L1>) · [项目事件回归](<../internal/workbench/project_events_test.go#L18>) · [SSE 游标](<../internal/workbench/turns_http.go#L237>) | 补真实网络抖动/断网长连压测与交互修改的多入口联动恢复。 | T01、T02、T03、T08 |
@@ -73,6 +73,30 @@
 新增记录保留功能或场景编号、固定样例、结果与可复查证据。只有模板修订、部署或真实组件会影响结果时，才补充对应条件。
 
 ## 本机包实测
+
+### SQLite v73 · Windows x64
+
+2026 年 12 月 30 日使用 Go 1.27.4、Node.js 22.20.0 和 Vite 8.3.8 构建。按[复测步骤](verification.md#复测单文件程序)运行独立的内嵌工作台，服务目录没有 `web/dist`，未配置模型。下表记录这次运行的结果。时间和内存随宿主机负载而变化。
+
+| 项目 | 样本 | 中位数 | P95 或实测大小 | 预算 |
+| --- | ---: | ---: | ---: | ---: |
+| 单文件程序 | 26,631,168 字节 | — | 25.40 MiB | ≤ 60 MiB |
+| Windows 便携 ZIP，含说明、启动脚本、示例和校验清单 | 11,825,118 字节 | — | 11.28 MiB | ≤ 60 MiB |
+| 首页 HTML、入口与预加载 JS、CSS 逐文件 gzip | 7 份，共 409,795 字节 | — | 118,827 字节（116.04 KiB） | ≤ 450 KiB |
+| 全新空库启动 | 10 次 | 170.89 ms | 264.33 ms | ≤ 3,000 ms |
+| 重开历史库并核对第 5 版稿件 | 10 次 | 77.54 ms | 104.36 ms | ≤ 3,000 ms |
+| 创建项目 | 20 次 | 2.95 ms | 4.01 ms | — |
+| 保存稿件 | 20 次 | 9.17 ms | 10.14 ms | — |
+| 读取项目列表 | 20 次 | 0.92 ms | 1.09 ms | — |
+| 以上三类请求合并 | 60 次 | 2.95 ms | 10.10 ms | ≤ 300 ms |
+| 服务进程静置 3 秒后的工作集 | 19,464,192 字节 | — | 18.56 MiB | ≤ 128 MiB |
+| 60 次请求后的工作集 | 23,470,080 字节 | — | 22.38 MiB | — |
+
+启动计时截至 `/api/v1/health` 通过。历史库保存了同一项目下 `paper/draft.md` 的 5 个版本，每次启动计时结束后另行核对最新版本。首屏脚本按构建后的 HTML 声明统计。同机对照 `0b932db`，入口和预加载 JS 合计从 1,091,065 字节降至 336,330 字节，减少 69.2%。按需加载的分区及后续网络请求另计。
+
+独立验收使用合成数据。便携包在含空格和中文的路径内通过 `start.cmd` 启动，重启后能读回项目、稿件版本和工作流。将项目 ZIP 导入第二份解压目录中的工作台，预览显示 13 份工作区文件版本、15 项工作流成果和 1 份可恢复图表的基线。导入后进入只读历史，可下载 CSV 和 SVG。[自动验收](../scripts/smoke-workflow.mjs)逐字节核对单独实验、工作流基线和导入副本生成的这两份文件。
+
+### 历史记录（SQLite v66）
 
 2026 年 11 月 27 日在 Windows x64 上使用 Go 1.27.4（`go build -tags embedweb -trimpath -ldflags "-s -w"`）、Vite 8.3.8 和 SQLite 第 66 版数据库构建并实测。生产单可执行文件直接输出至不含前端目录的独立临时目录运行，并在测试结束后清理全部临时文件。同时使用无头 Chrome（CDP）加载该独立目录运行的内嵌版服务，实测首页加载、`zh-CN`/`en` 全套核心区块切换、刷新恢复语言偏好及项目详情 15 项主面板标题双语切换（0 运行时异常）。
 

@@ -26,8 +26,11 @@ Provena 依托已有的 **SHA-256 内容寻址、项目隔离、主张-证据账
 - **零依赖边表快速体检**：[.agents/skills/complex-networks/scripts/network_profile.py](../.agents/skills/complex-networks/scripts/network_profile.py) 对 `.csv` / `.tsv` / `.edgelist` 生成带输入文件 SHA-256 指纹的基础网络统计表（$N, E$, 密度, 自环, 重边, 连通分量与 LCC 占比, $\langle k \rangle$, $k_{\max}$, $\langle k^2 \rangle / \langle k \rangle$, 全局传递性与平均局部聚类系数）。
 - **专用研究模板接入工作台**：新增 [network-dataset-card.md](../web/src/research-templates/network-dataset-card.md)（`research/network-dataset-card.md`）与 [network-simulation-protocol.md](../web/src/research-templates/network-simulation-protocol.md)（`research/network-simulation-protocol.md`），与 `research/claim-ledger.md` 和「研究记忆面板」实时联动。
 
-### Phase 2：本地高精度复杂网络拓扑与零模型计算引擎（`internal/netsci` 规划）
-在保持零外部强依赖与单文件部署优势的前提下，新增纯 Go `internal/netsci` 模块（并与受限 Python 沙箱 `networkx` / `graph-tool` / `igraph` 互补）：
+### Phase 2：本地复杂网络拓扑与零模型计算引擎（部分已实现）
+
+[纯 Go 计算包](../internal/netsci/analyze.go) 只依赖标准库。本机预览和论文工作流共用 `netsci.Analyze`，支持 UTF-8 边表清洗、加权聚合和等宽时序快照。确认执行实验后，计算节点移除基线、同预算删边对照和无向投影全局传递性的度保持零模型。图规模或计算量超限时，报告会写明跳过原因。原始节点标识留在计算包内，工作台负责输入版本与 SHA-256 核对、结果保存和 SVG、CSV 导出。可按[示例步骤](../README.md#运行网络实验)复现，或执行 `go test ./internal/netsci` 验证算法。
+
+后续计划扩展以下能力。
 - **标准图格式解析**：EdgeList、CSV/TSV、GraphML、GEXF、邻接矩阵安全流式解析，自动登记原件 SHA-256 与清洗审计日志（自环/重边/孤立点统计）。
 - **经典与高阶拓扑指标**：
   - 宏观结构：度分布 CCDF、幂律拟合与 Clauset–Shalizi–Newman 似然比检验、同配系数 $r$、平均聚类系数与全局传递性、最大连通片与直径/全局效率。

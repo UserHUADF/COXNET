@@ -34,9 +34,11 @@
 
 ---
 
-**COXNET** 是科研工作台 **Provena** 的代码仓库。Provena 是一款面向高校研究者、硕博研究生、实验室工程师与学科竞赛团队设计的**本地优先（Local-First）科研 Web 工作台**。程序可将完整前端界面与 PDF.js 渲染资源打包为单一可执行文件（约 23 MiB），所有项目稿件、文献书目、实验数据、统计报告与版本历史均以 SQLite（WAL，Schema v73）与内容寻址对象库（SHA-256）保存在本机，支持离线浏览、断点续跑与一致性归档备份。
+**COXNET** 是科研工作台 **Provena** 的代码仓库。Provena 是一款面向高校研究者、硕博研究生、实验室工程师与学科竞赛团队设计的**本地优先（Local-First）科研 Web 工作台**。程序可将完整前端界面与 PDF.js 渲染资源打包为单一可执行文件（Windows x64 约 25.4 MiB），所有项目稿件、文献书目、实验数据、统计报告与版本历史均以 SQLite（WAL，Schema v73）与内容寻址对象库（SHA-256）保存在本机，支持离线浏览、断点续跑与一致性归档备份。
 
-**无需配置模型即可运行网络实验。** [构建并启动工作台](#快速开始)后，用[示例边表](#运行网络实验)比较删边策略、查看时序快照，并用度保持零模型检验全局传递性。若要继续生成论文，可接入自己的模型服务。
+**无需配置模型即可运行网络实验。** [启动工作台](#快速开始)后，创建「复杂网络论文」项目，点击「载入示例边表」和「运行本机实验」。[查看预期结果](#运行网络实验)。也可用自己的 Markdown 稿件逐步完成 15 步工作流，或连接模型辅助写作。
+
+已有 `COXNET-example-project.zip` 时，可在「新建项目」中选择「归档导入」，预览后确认导入为新项目。先看第 5 步的删边曲线，再看第 14 步的示例稿和第 15 步的文献缺口提示。[从源码生成教学项目](./docs/verification.md#生成可导入的教学项目)。
 
 ---
 
@@ -74,23 +76,23 @@
 - **端到端可溯源证据链**：所有上传资料、稿件版本、DOI 文献、PDF 页内选文、Word 选文、配对统计报告与工作流产物均绑定唯一 `versionId` 与 **SHA-256 原件指纹**；当上游 CSV 或 PDF 换版时，研究记忆面板与分阶段稿件检查自动标出受影响论点与数字差异。
 - **纯 Go 高精度市调与科研统计引擎**：无需外部依赖即可在本地完成描述统计、交叉表、加权均值、Cronbach α（含加权）、一元/多元线性回归与 WLS、效度 KMO/Bartlett 与 Varimax EFA、Kano、PSM 价格敏感度、联合分析、基础 CFA、结构方程路径模型 SEM 及协方差拟合优度（χ²/df、CFI、TLI、RMSEA、SRMR）与 Cochran 样本量计划（全部对标 NumPy/SciPy 1e-4 基准）。
 - **真排版与多轨交付**：支持 Markdown + KaTeX 实时预览、4 种学术 Word 版式预设与学校/期刊 `.docx` 模板跨 Run 占位替换、WPS COM / LibreOffice DOCX 真分页 PDF.js 预览、4 种学术 LaTeX 预设与受限 `xelatex` 编译（强制 `-no-shell-escape`，编译失败返回精确 Markdown 行号诊断并保留上次成功编译 PDF）。
-- **单文件离线部署与高可靠恢复**：内嵌前端与 PDF.js 资源的单文件可执行包约 **22.5 MiB**，冷启动 P95 **218 ms**，静置内存 **16.5 MiB**；支持 SQLite `VACUUM INTO` 一致性工作区备份、单项目归档 ZIP 导出/导入，以及远程配对计算节点断线自动重连恢复。
+- **离线部署与恢复**。Windows 便携 ZIP 约 **11.28 MiB**。可用 SQLite `VACUUM INTO` 备份整个工作区，也可单独导出或导入项目归档。远程配对计算节点支持断线后恢复。
 
 ---
 
 ## 复杂网络论文
 
-1. 在「新建项目」选择「复杂网络论文」，先保存项目。进入「自动工作流」，选择或上传 UTF-8 的 CSV、TSV、TXT 或 .edgelist 边表并指定方向。每行一条边，前两列为起点和终点，限 5 MiB、30 万行、20 万节点。可在「本机预览」核对图规模、最大连通分量、表头和剔除记录。切换方向会重新计算。预览无需配置模型，也不启动工作流。理论稿可不选边表。
-2. 配置工作流模型，在「资料与文献」核验来源。选择写作语言，在研究方向或大纲中说明研究问题、节点和边的含义、权重、时间窗及目标期刊（UTF-8 上限 16 KiB）。可选择至多 8 份已完成的配对实验回执。启动时固定边表版本、方向、列号、时间窗数、删边预算、最近登记的至多 20 条文献和所选回执，更新这些输入后需新开一轮。
+1. 在「新建项目」选择「复杂网络论文」，保留「打开网络实验，不自动运行」。工作台会打开「自动工作流」。载入示例，或选择、上传 UTF-8 的 CSV、TSV、TXT 或 .edgelist 边表并指定方向。每行一条边，前两列为起点和终点，限 5 MiB、30 万行、20 万节点。「本机预览」显示图规模、最大连通分量、表头和剔除记录。理论稿可不选边表。
+2. 在「资料与文献」核验来源。若希望自动写作，再配置研究模型。选择写作语言，在研究方向或大纲中说明研究问题、节点和边的含义、权重、时间窗及目标期刊（UTF-8 上限 16 KiB）。可选择至多 8 份已完成的配对实验回执。启动时固定边表版本、方向、列号、时间窗数、删边预算、最近登记的至多 20 条文献和所选回执，更新这些输入后需新开一轮。
 3. 全程 15 步，默认在构网与实验方案、论文大纲完成后等待确认。核查数据卡、文献对照、基线及主张的证据，再继续分节写作、初稿汇编、审稿和修订。若执行器能确认审稿模型与初稿模型不同，则使用独立审稿角色，其他情况由工作流自查。
 4. 下载交付核对报告，核实待补项。选择「保存稿件到工作区」，在「稿件与排版」继续多轮审稿、导出 Word 或使用 LaTeX 排版。完成流程不能替代作者对推导、数据与引文的复核。
 
-网络体检、实验和交付核对在本机执行，不占用模型调用额度。用完额度后仍可继续或重跑本地步骤。其余 12 步由模型生成或验收已有 Markdown。生成和导入时均核对本轮文献键，页码写在引用标记外。
+网络体检、实验和交付核对在本机执行，不消耗模型额度。没有模型时，默认只运行至「网络数据体检」。其余 12 步可逐步选择「用稿件验收」，写入或选择已保存的 Markdown，核对原文和版本后确认。生成与验收都限定在本轮固定的文献键内，页码写在引用标记外。详见[工作流架构与恢复规则](./docs/workflow-architecture.md)。
 
 ### 运行网络实验
 
-1. 新建并保存「复杂网络论文」项目，进入「自动工作流」，上传[合成边表示例](./docs/assets/network-example.csv)。
-2. 选择「有向网络」，将「权重列号」设为 3、「时间列号」设为 4、「等宽时间窗数」设为 6、「删边预算」设为 14。
+1. 创建「复杂网络论文」项目，在「自动工作流」点击「载入示例边表」。这会将[合成边表](./docs/assets/network-example.csv)写入项目并自动填写参数。已有文件不会被覆盖。
+2. 核对参数为有向网络、权重列 3、时间列 4、等宽时间窗 6 个、删边预算 14。
 3. 本机预览应显示 42 次事件、15 个节点、35 条有向唯一边，总权重为 396。核对后点击「运行本机实验」。
 
 <details>
@@ -104,8 +106,8 @@
 
 使用自己的边表时，若列顺序为 `source,target,weight,time`，权重列号填 3，时间列号填 4。留空沿用只读取前两列的静态构图。核对预览后，可按以下任一方式运行。
 
-- **运行本机实验**可直接下载 SVG 图、CSV 数据和 Markdown 报告，无需模型。结果仅在当前页面保留，更换输入或离开前请下载。
-- **启动工作流**后，默认在构网方案确认后执行实验。第 5 步「网络鲁棒性基线」保存该轮结果，重跑后也可在「成果历史」下载相应版本的图表与数据。每份导出都带输入文件的 SHA-256。单项目 ZIP 迁移时请另存 SVG 和 CSV。
+- **运行本机实验**后可点击「下载实验 ZIP」保存 SVG、CSV、Markdown 和含参数及 SHA-256 的清单。报告含项目内文件路径，ZIP 不含原始边表。更换输入或离开前请先下载。
+- **启动工作流**后，第 5 步「网络鲁棒性基线」保存该轮结果。在「成果历史」可下载重跑前的版本。新版单项目 ZIP 保留基线的数值结果，导入后支持再生成 SVG 与 CSV。旧归档若只有 Markdown，请保留原来的图表与数据。
 
 | 项目 | 计算规则 |
 | --- | --- |
@@ -135,8 +137,10 @@
 
 ```mermaid
 flowchart LR
-    Browser["Web 三栏工作台 (React 19 + Vite 8 + PDF.js)"] -->|HTTP / SSE / Range| Server["单文件 Go 服务 (cmd/research-agent)"]
-    Server --> DB["SQLite WAL (Schema v73) + SHA-256 对象库"]
+    Browser["React 19 工作台 · 按需加载各分区"] -->|HTTP / SSE / Range| Server["Go 服务 · cmd/research-agent"]
+    Server --> Planner["internal/workbench · 工作流状态与任务队列"]
+    Planner --> Networks["internal/netsci · 网络计算"]
+    Planner --> DB["SQLite WAL (Schema v73) + SHA-256 对象库"]
     Server -->|环境变量按需启用| LocalTools["本机外部组件\npython-docx · xlrd/pyreadstat · Python(-I -B)\nXeLaTeX(-no-shell-escape) · WPS/LibreOffice · TTF"]
     Server -->|HTTPS + Bearer| Compute["独立配对计算节点\n(cmd/research-compute)"]
     Server -->|HTTPS + Bearer| Models["用户自带 OpenAI 兼容模型\n对话 · 工作流 · 审稿 · 改稿 · 视觉 · 生图"]
@@ -180,6 +184,8 @@ go build -tags embedweb -trimpath -ldflags "-s -w" -o ./dist/research-agent.exe 
 启动后在浏览器访问 **<http://127.0.0.1:8080>** 即可使用。该内嵌可执行文件可单独复制到任意目录运行，无需携带 `web/dist`。
 
 > Linux / macOS 将输出文件名改为 `./dist/research-agent` 即可。
+
+安装前端依赖后，运行 `node scripts/package-windows.mjs` 可生成 `dist/COXNET-Windows-x64.zip` 和对应的 `.sha256` 校验文件。解压后双击 `start.cmd`，详见[Windows 快速开始](./docs/windows-quickstart.md)。包内仅含单文件程序、启动脚本、说明、示例 CSV 和校验清单。
 
 ### 2. 开发模式热重载
 
@@ -255,28 +261,24 @@ $env:RESEARCH_COMPUTE_NODE_TOKEN = "your-strong-random-token"
 
 ### 本机单文件发布包实测摘要
 
-以下数据取自 Windows x64 无前端目录独立临时目录实测（完整记录见 [docs/acceptance.md](./docs/acceptance.md#本机包实测)）：
+2026 年 12 月 30 日在 Windows x64 的独立临时目录中测试，使用 SQLite 第 73 版结构。可查看[测试方法和原始数据](./docs/acceptance.md#本机包实测)或[自行复测](./docs/verification.md#复测单文件程序)。
 
 | 指标 | 实测值 | 目标预算 |
 | --- | ---: | ---: |
-| 单可执行文件体积（内嵌前端 + PDF.js） | **22.55 MiB**（ZIP 9.95 MiB） | ≤ 60 MiB |
-| 首屏传输体积（HTML + JS + CSS gzip） | **234.66 KiB** | ≤ 450 KiB |
-| 空库冷启动至 `/api/v1/health` 200（P95） | **218.3 ms**（历史库 104.3 ms） | ≤ 3,000 ms |
-| 本地核心接口交互延迟（60 次 P95） | **13.63 ms** | ≤ 300 ms |
-| 服务进程静置常驻内存（RSS） | **16.52 MiB** | ≤ 128 MiB |
+| 单可执行文件体积（内嵌前端 + PDF.js） | **25.40 MiB**（便携 ZIP 11.28 MiB） | ≤ 60 MiB |
+| 首页 HTML、入口脚本、预加载脚本和 CSS 逐文件 gzip | **116.04 KiB** | ≤ 450 KiB |
+| 空库启动至 `/api/v1/health` 200（P95） | **264.33 ms**（历史库 104.36 ms） | ≤ 3,000 ms |
+| 本地核心接口交互延迟（60 次 P95） | **10.10 ms** | ≤ 300 ms |
+| 服务进程静置常驻内存 | **18.56 MiB** | ≤ 128 MiB |
 
 ---
 
 ## 测试与目录结构
 
-```powershell
-# Go 静态检查与全量回归（含卫生扫描与模板契约检查）
-go vet ./...
-go test ./... -count=1
+在仓库根目录运行[统一验证](./docs/verification.md)。它会检查依赖、前端、Go 包和单文件程序，并以隔离的临时数据库实际运行网络实验和稿件验收。
 
-# 前端类型检查与生产构建
-pnpm --dir web run typecheck
-pnpm --dir web run build
+```sh
+node scripts/verify.mjs
 ```
 
 ```text
@@ -289,11 +291,13 @@ COXNET/
 │   ├── executor/              # 模型适配、路由与沙箱执行
 │   ├── inference/             # OpenAI 兼容流式对话、工具调用、视觉与生图客户端
 │   ├── literature/            # Crossref 检索、DOI 核验、JATS 摘要清洗与 BibTeX
+│   ├── netsci/                # 仅依赖标准库的网络解析、统计、基线和零模型
 │   ├── survey/                # 纯 Go 高精度市调与高级统计（WLS/EFA/Kano/PSM/CFA/SEM）
 │   ├── wordexport/            # python-docx 版式预设、.docx 模板占位与专利附图导出
 │   ├── wordread/              # 纯 Go DOCX/DOTX 正文、表格与分页标记安全解析
 │   └── workbench/             # SQLite 工作区结构 v73 存储、工作流、稿件、审查、脚本沙箱、备份与 HTTP API
 ├── web/                       # React 19 + TypeScript + Vite 8 三栏前端与 OKLCH 设计系统
+├── scripts/                   # 本机和持续集成共用的验证入口与离线实验回归
 ├── docs/                      # 验收台账、专项操作规格与界面截图
 ├── PRODUCT.md                 # 产品定位与交互设计原则
 └── DESIGN.md                  # OKLCH 色彩、排版、布局与组件设计系统规范
@@ -301,6 +305,7 @@ COXNET/
 
 ### 相关文档
 
+- [工作流架构与恢复规则](./docs/workflow-architecture.md) · [完整验证](./docs/verification.md)
 - [验收台账与本机包实测](./docs/acceptance.md)
 - [产品设计定位（PRODUCT.md）](./PRODUCT.md) · [视觉设计系统（DESIGN.md）](./DESIGN.md)
 - [受限本机脚本安全规格](./docs/restricted-script.md)

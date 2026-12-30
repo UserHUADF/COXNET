@@ -34,9 +34,11 @@
 
 ---
 
-**COXNET** is the repository for **Provena**, a **local-first web workbench** built for academic researchers, graduate students, lab engineers, and modeling/data competition teams. It compiles the entire frontend and PDF.js assets into a single ~23 MiB executable backed by local SQLite (WAL, Schema v73) and a SHA-256 content-addressed object store—supporting offline browsing, restart-resilient workflows, and verifiable ZIP backups.
+**COXNET** is the repository for **Provena**, a **local-first web workbench** for academic researchers, graduate students, lab engineers, and modeling and data competition teams. A single executable (about 25.4 MiB on Windows x64) includes the frontend and PDF.js assets. Local SQLite (WAL, schema v73) and a SHA-256 content-addressed object store support offline browsing, resumable workflows and verifiable ZIP backups.
 
-**Try the network tools without a model.** [Build the workbench](#quick-start), then [run the included example](#running-network-experiments) to compare edge removal strategies, inspect time windows and test transitivity against degree-preserving random graphs. The paper workflow uses a model you configure.
+**Try a network experiment without a model.** [Start the workbench](#quick-start), create a Complex Network Paper project, then choose **Load example** and **Run local experiment**. [Check the expected results](#running-network-experiments). You can also complete the 15 steps with your own Markdown or connect a model to assist with writing.
+
+To explore a complete example in Chinese, run `node scripts/verify.mjs --example`. Open **New Project → Import ZIP** and select `dist/COXNET-example-project.zip` without extracting it. Preview and import it as a new project. Compare the curves in step 5 with the table in step 14. Step 15 flags the missing references because the example uses synthetic data and has no verified external sources.
 
 ---
 
@@ -74,23 +76,23 @@
 - **End-to-End SHA-256 Evidence Traceability**: Every uploaded material, manuscript revision, Crossref DOI citation, PDF page quote, Word excerpt, statistical report, and workflow artifact is pinned by `versionId` and SHA-256 digest. When upstream CSVs or PDFs change, the Research Memory panel and Staged Manuscript Check automatically flag affected claims and mismatched numbers.
 - **Pure-Go High-Precision Statistics Suite**: Zero-dependency local statistical analysis covering descriptive stats, weighted means & cross-tabs, Cronbach's α (weighted & unweighted), OLS & WLS regression, KMO/Bartlett & Varimax EFA, Kano, PSM price sensitivity, Conjoint analysis, CFA, SEM path modeling with covariance fit indices (χ²/df, CFI, TLI, RMSEA, SRMR), and Cochran sample-size planning (verified against NumPy/SciPy to `1e-4`).
 - **Publication-Grade Word & LaTeX Pipelines**: Markdown + KaTeX preview, 4 academic Word layout presets + custom institutional `.docx` template placeholder filling, real DOCX true pagination via WPS COM or LibreOffice rendered in PDF.js, and 4 deterministic LaTeX presets with restricted `xelatex` compilation (`-no-shell-escape`, exact Markdown line diagnostics, and preserved `lastGoodPdf` fallback on compile failure).
-- **Single-Binary Efficiency & Reliability**: Embedded single binary weighs **22.55 MiB**, cold start P95 **218 ms**, idle RSS **16.5 MiB**; includes atomic SQLite `VACUUM INTO` backups, single-project archive ZIP export/import, and disconnect-resilient remote paired compute jobs.
+- **Portable deployment and recovery**. The Windows ZIP is **11.28 MiB**. Back up the workspace with SQLite `VACUUM INTO`, transfer a single project as a ZIP, or recover paired compute jobs after a disconnect.
 
 ---
 
 ## Complex Network Paper
 
-1. Create a **Complex Network Paper** project and save it first. In Workflow, select or upload a UTF-8 CSV, TSV, TXT or .edgelist file (5 MiB, 300,000 rows and 200,000 nodes maximum). Use one edge per line, with its endpoints in the first two columns. Select the direction and check the graph size, largest component, header detection and excluded rows in **Local preview**. Changing direction refreshes the preview without starting a run or requiring a model. Theory papers can omit the edge list.
-2. Configure a workflow model and verify sources in Materials. Choose Chinese or English, describe the network, research question and target venue in the outline (up to 16 KiB in UTF-8), and optionally select up to eight completed paired comparisons. Each run fixes the file version, direction, column choices, time bin count, edge budget, up to 20 recently registered references and the selected comparisons.
+1. Create a **Complex Network Paper** project with **Open network experiments without running**. The project opens in Workflow. Load the sample or select a UTF-8 CSV, TSV, TXT or .edgelist file (up to 5 MiB, 300,000 rows and 200,000 nodes). Use one edge per line, with its endpoints in the first two columns. Check direction, graph size, largest component, header detection and excluded rows in **Local preview**. Theory papers can omit the edge list.
+2. Verify sources in Materials. Connect a workflow model if you want automated writing. Choose Chinese or English, describe the network, research question and target venue in the outline (up to 16 KiB in UTF-8), and optionally select up to eight completed paired comparisons. Each run fixes the file version, direction, column choices, time bin count, edge budget, up to 20 recently registered references and the selected comparisons.
 3. The 15 steps pause by default after the experimental protocol and the outline. Check the network profile, literature, comparison and evidence for each claim before proceeding to section drafts, assembly, review and revision. The executor uses a separate reviewer if it can verify that the reviewer and draft models differ. Otherwise the workflow performs a self-review.
 4. Download the delivery report and verify outstanding claims. Save the manuscript to the workspace for further review, Word export or LaTeX typesetting.
 
-The profile, experiments and delivery check run locally. You can resume or rerun these steps even after reaching the model call limit. The other 12 steps support model generation or accepted Markdown. Both paths check citation keys against the frozen sources. Place page numbers outside the citation marker.
+The network profile, experiment and delivery check run locally without consuming model calls. With no model connected, the first range defaults to the data check. For the other 12 steps, choose **Use a manuscript**, write or select a saved Markdown file, check the preview and confirm each version. Both manual and model-generated text must cite sources fixed at launch. Keep page numbers outside citation markers.
 
 ### Running network experiments
 
-1. Save a **Complex Network Paper** project, open **Workflow** and upload the [synthetic edge list](./docs/assets/network-example.csv).
-2. Select **Directed**. Set **Weight column** to 3, **Time column** to 4, **Time bins** to 6 and **Edge removal budget** to 14.
+1. Create a **Complex Network Paper** project and click **Load example** in **Workflow**. The workbench saves the [synthetic edge list](./docs/assets/network-example.csv) without overwriting existing files and fills in the experiment settings.
+2. Check that **Directed** is on, the weight and time columns are 3 and 4, time bins are set to 6, and the edge removal budget is 14.
 3. Check that the preview shows 42 events, 15 nodes, 35 unique directed edges and total weight 396. Click **Run local experiment**.
 
 <details>
@@ -104,8 +106,8 @@ With 14 edges removed in descending weight order, the largest weak component con
 
 For your own file with `source,target,weight,time`, set Weight column to 3 and Time column to 4. Leave both blank for the original two-column static graph. Check the preview, then choose one of the following.
 
-- **Run local experiment** works without a model. Download the SVG, CSV and Markdown report before changing inputs or leaving the page.
-- **Start Workflow** runs the experiments after the protocol checkpoint by default. Step 5 stores the results. Artifact History provides version-specific downloads even after a rerun. All exports include the input SHA-256. Keep separate SVG and CSV copies when transferring a single project by ZIP.
+- **Run local experiment** works offline. **Download experiment ZIP** saves the SVG, CSV, Markdown and a manifest with settings and SHA-256 digests. The report includes the project-relative path. The raw edge list stays outside the ZIP. Download before changing inputs or leaving the page.
+- **Start Workflow** stores the results at step 5. Artifact history retains earlier versions after a rerun. New project archives preserve numerical results for SVG and CSV regeneration on import. Keep separate exports for older archives that only include Markdown.
 
 | Analysis | Protocol |
 | --- | --- |
@@ -135,8 +137,10 @@ Above 20,000 nodes or 100,000 valid edges only the profile and available snapsho
 
 ```mermaid
 flowchart LR
-    Browser["Three-Pane Web UI (React 19 + Vite 8 + PDF.js)"] -->|HTTP / SSE / Range| Server["Single-Binary Go Server (cmd/research-agent)"]
-    Server --> DB["SQLite WAL (Schema v73) + SHA-256 Object Store"]
+    Browser["React 19 workbench · lazy-loaded panels"] -->|HTTP / SSE / Range| Server["Go server · cmd/research-agent"]
+    Server --> Planner["internal/workbench · workflow state and task queue"]
+    Planner --> Networks["internal/netsci · network analysis"]
+    Planner --> DB["SQLite WAL (Schema v73) + SHA-256 objects"]
     Server -->|Optional Local Env| LocalTools["Optional Local Components\npython-docx · xlrd/pyreadstat · Python(-I -B)\nXeLaTeX(-no-shell-escape) · WPS/LibreOffice · TTF"]
     Server -->|HTTPS + Bearer| Compute["Remote Compute Node\n(cmd/research-compute)"]
     Server -->|HTTPS + Bearer| Models["User BYO OpenAI-Compatible API\nChat · Workflow · Review · Edit · Vision · Image"]
@@ -178,6 +182,8 @@ go build -tags embedweb -trimpath -ldflags "-s -w" -o ./dist/research-agent ./cm
 ```
 
 Open **<http://127.0.0.1:8080>** in your browser. On Windows, output `./dist/research-agent.exe`. The embedded binary can be copied to any standalone folder and run without `web/dist`.
+
+With the web dependencies installed, `node scripts/package-windows.mjs` creates `dist/COXNET-Windows-x64.zip` and a SHA-256 checksum. Extract the ZIP and run `start.cmd`. It includes the embedded application, a launcher, a [quick start guide](./docs/windows-quickstart.md), the sample CSV and file checksums.
 
 ### 2. Development Mode
 
@@ -251,25 +257,24 @@ RESEARCH_COMPUTE_NODE_TOKEN="your-strong-random-token" \
 
 ### Measured Single-Binary Performance (Windows x64)
 
-Full benchmark details are recorded in [docs/acceptance.md](./docs/acceptance.md#本机包实测):
+Measured on December 30, 2026 in a temporary directory using schema v73. See the [benchmark details](./docs/acceptance.md#本机包实测) or run `node scripts/benchmark.mjs` after building the embedded executable.
 
 | Metric | Measured | Target Budget |
 | --- | ---: | ---: |
-| Embedded Single Binary Size | **22.55 MiB** (ZIP 9.95 MiB) | ≤ 60 MiB |
-| First-Load Payload (HTML + JS + CSS gzip) | **234.66 KiB** | ≤ 450 KiB |
-| Cold Start to `/api/v1/health` 200 (P95) | **218.3 ms** (existing DB: 104.3 ms) | ≤ 3,000 ms |
-| Local Core API Latency (60 requests P95) | **13.63 ms** | ≤ 300 ms |
-| Idle Process Resident Memory (RSS) | **16.52 MiB** | ≤ 128 MiB |
+| Embedded executable | **25.40 MiB** (portable ZIP 11.28 MiB) | ≤ 60 MiB |
+| Initial HTML, entry script, module preloads and CSS, gzipped separately | **116.04 KiB** | ≤ 450 KiB |
+| Empty database to `/api/v1/health` 200 (P95) | **264.33 ms** (existing database 104.36 ms) | ≤ 3,000 ms |
+| Local API latency (60 requests, P95) | **10.10 ms** | ≤ 300 ms |
+| Idle process working set | **18.56 MiB** | ≤ 128 MiB |
 
 ---
 
 ## Testing & Project Structure
 
-```bash
-go vet ./...
-go test ./... -count=1
-pnpm --dir web run typecheck
-pnpm --dir web run build
+Run the [verification pipeline](./docs/verification.md) from the repository root. It checks both codebases, embeds the Web build, starts a temporary server and exercises the network experiment and manuscript acceptance with no model credentials.
+
+```sh
+node scripts/verify.mjs
 ```
 
 ```text
@@ -282,11 +287,13 @@ COXNET/
 │   ├── executor/              # Model adapters, routing and sandboxed runs
 │   ├── inference/             # OpenAI-compatible streaming, tools, vision & image client
 │   ├── literature/            # Crossref search, DOI verification, JATS cleaning & BibTeX
+│   ├── netsci/                # Standard-library network parsing, statistics, baselines and null models
 │   ├── survey/                # Pure-Go survey & advanced stats (WLS/EFA/Kano/PSM/CFA/SEM)
 │   ├── wordexport/            # python-docx presets, .docx templates & patent figures
 │   ├── wordread/              # Pure-Go DOCX/DOTX text, table & page-break reader
 │   └── workbench/             # SQLite schema v73 store, workflows, manuscripts, reviews, sandbox & API
 ├── web/                       # React 19 + TypeScript + Vite 8 three-pane UI & OKLCH tokens
+├── scripts/                   # Local and CI verification, offline workflow smoke test
 ├── docs/                      # Acceptance ledger, feature specs & UI screenshots
 ├── PRODUCT.md                 # Product strategy & design principles
 └── DESIGN.md                  # OKLCH color, typography, layout & component specifications
@@ -294,6 +301,7 @@ COXNET/
 
 ### Documentation
 
+- [Workflow architecture and recovery](./docs/workflow-architecture.md) · [Verification](./docs/verification.md)
 - [Acceptance Ledger & Benchmarks](./docs/acceptance.md)
 - [Product Strategy (PRODUCT.md)](./PRODUCT.md) · [Design System (DESIGN.md)](./DESIGN.md)
 - [Restricted Local Script Spec](./docs/restricted-script.md)
