@@ -288,6 +288,8 @@ export interface ProjectArchiveArtifact {
   sha256: string
   size: number
   createdAt: string
+  superseded?: boolean
+  networkResult?: { sha256: string; size: number }
 }
 
 export interface ProjectArchivePreview {
@@ -463,14 +465,25 @@ function isDeleteReceipt(value: unknown): value is { deleted: boolean; projectId
   return isRecord(value) && value.deleted === true && typeof value.projectId === 'string'
 }
 
+function isArchiveObject(value: unknown) {
+  return isRecord(value) && isNonNegativeInt(value.size)
+    && typeof value.sha256 === 'string' && /^[0-9a-f]{64}$/.test(value.sha256)
+}
+
 function isProjectArchivePreview(value: unknown): value is ProjectArchivePreview {
   return isRecord(value)
     && typeof value.title === 'string'
     && isTemplateId(value.templateId)
-    && Array.isArray(value.materials)
-    && Array.isArray(value.workspaceFiles)
-    && Array.isArray(value.citations)
-    && Array.isArray(value.artifacts)
+    && Array.isArray(value.materials) && value.materials.every(item =>
+      isRecord(item) && isArchiveObject(item) && typeof item.name === 'string')
+    && Array.isArray(value.workspaceFiles) && value.workspaceFiles.every(item =>
+      isRecord(item) && isArchiveObject(item) && typeof item.path === 'string' && typeof item.latest === 'boolean')
+    && Array.isArray(value.citations) && value.citations.every(item => isRecord(item) && typeof item.doi === 'string')
+    && Array.isArray(value.artifacts) && value.artifacts.every(item =>
+      isRecord(item) && isArchiveObject(item) && typeof item.name === 'string'
+      && typeof item.runId === 'string' && typeof item.stepKey === 'string'
+      && (item.superseded === undefined || typeof item.superseded === 'boolean')
+      && (item.networkResult === undefined || isArchiveObject(item.networkResult)))
     && isNonNegativeInt(value.totalBytes)
 }
 

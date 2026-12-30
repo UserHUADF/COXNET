@@ -1,0 +1,48 @@
+.workflow-exec-console,
+.workflow-exec-console :is(.workflow-hitl-bar, .workflow-trace-drawer, .workflow-promote-box) {
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.workflow-exec-console :is(.button, .workflow-hitl-pill) {
+  white-space: normal;
+  max-inline-size: 100%;
+}
+
+.workflow-exec-console .workflow-hitl-pill {
+  min-block-size: 2rem;
+}
+
+.workflow-exec-console .workflow-hitl-pill.is-active:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.workflow-exec-console .workflow-hitl-pill:not(:disabled):hover {
+  border-color: var(--focus);
+}
+
+.workflow-exec-console .workflow-trace-toolbar select {
+  flex: 1 1 12rem;
+}
+
+.workflow-trace-state {
+  color: var(--ink-secondary);
+  font-weight: 600;
+}
+
+.workflow-trace-state[data-phase="live"] {
+  color: var(--success);
+}
+
+.workflow-trace-state[data-phase="error"],
+.workflow-trace-failure {
+  color: var(--error);
+}
+
+.workflow-exec-console .workflow-trace-meta {
+  min-inline-size: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary);
+}

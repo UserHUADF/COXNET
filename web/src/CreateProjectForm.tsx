@@ -201,13 +201,19 @@ export function CreateProjectForm({ templateItems, onCreated }: {
             }}>
             {Object.entries(projectStartModeLabels)
               .filter(([value]) => !requiresVerifiedSources || value !== 'start_workflow')
-              .map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              .map(([value, label]) => <option key={value} value={value}>
+                {template === 'complex_network' && value === 'save_only'
+                  ? (locale === 'en' ? 'Open network experiments without running' : '打开网络实验，不自动运行') : label}
+              </option>)}
           </select>
-          <p className="workflow-note" id="project-start-mode-help">{projectStartModeHelp[effectiveStartMode]}</p>
+          <p className="workflow-note" id="project-start-mode-help">{template === 'complex_network' && effectiveStartMode === 'save_only'
+            ? (locale === 'en' ? 'Use the sample edge list or upload your own to try a local experiment without a model.'
+              : '创建后可载入示例边表或上传自己的数据，在本机运行实验，无需配置模型。')
+            : projectStartModeHelp[effectiveStartMode]}</p>
           {template === 'complex_network' && <p className="workflow-note" id="project-start-source-help">
             {locale === 'en'
-              ? 'For a data-backed paper, save the project first. Upload an edge list in Workflow, add verified sources in Materials, then start. Starting immediately leaves missing data marked TODO.'
-              : '建议先保存项目，到「自动工作流」上传边表，在「资料与文献」中核验文献，再启动。立即启动时，缺少的数据将标为待补。'}
+              ? 'Verify references in Materials before starting the paper workflow. An immediate start marks missing data as TODO.'
+              : '启动论文工作流前，请先到「资料与文献」核验文献。若立即启动，缺少的数据将标为待补。'}
           </p>}
           {requiresVerifiedSources && <p className="workflow-note" id="project-start-source-help">
             请先保存项目，再到项目文献库核验并保存至少一篇文献，然后启动综述工作流。

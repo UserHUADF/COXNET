@@ -1,12 +1,17 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import exampleCSV from '../../docs/assets/network-example.csv?raw'
 import { useLocale } from './i18n'
+import { examplePath, exampleSettings, removalBudget, saveNetworkExample } from './networkLab'
+import { LocalExperiment } from './NetworkExperimentResults'
 import { errorMessage, ProjectApiError } from './projects'
 import { listTasks } from './tasks'
 import type { Task } from './tasks'
-import { getNetworkProfile, runNetworkExperiment } from './workflow'
-import type { NetworkExperiment, NetworkOptions, NetworkProfile } from './workflow'
+import { getNetworkProfile } from './workflow'
+import type { NetworkOptions, NetworkProfile } from './workflow'
 import { listFiles, saveText } from './workspace'
 import type { FileRecord } from './workspace'
+
+export { NetworkResults } from './NetworkExperimentResults'
 
 const edgeExtension = /\.(csv|tsv|txt|edgelist)$/i
 const maxBytes = 5 * 1024 * 1024
@@ -117,7 +122,7 @@ function NetworkPreview({ preview, directed }: { preview: Preview; directed: boo
   </div>
   if (!profile) return <p className="workflow-note" role="status">{en ? 'Checking inputs locally before launch…' : '正在本机核对边表和实验设置，核对完成后可启动。'}</p>
   const { nodes, edges, largest, rows, header, invalid, loops, duplicates, extra } = profile
-  const budget = options?.edgeBudget ?? Math.max(1, Math.floor(edges / 10))
+  const budget = removalBudget(edges, options)
   return <div className="workflow-artifact-page" role="status">
     <strong>{en ? 'Local preview' : '本机预览'} · {en ? `${nodes} nodes · ${edges} edges` : `${nodes} 个节点 · ${edges} 条有效边`}</strong>
     <p className="workflow-note">{en
@@ -151,74 +156,6 @@ function NetworkPreview({ preview, directed }: { preview: Preview; directed: boo
   </div>
 }
 
-export function NetworkResults({ svg, csv, markdown }: { svg: string; csv: string; markdown?: string }) {
-  const en = useLocale() === 'en'
-  return <figure className="network-results">
-    <img src={svg} alt={en ? 'Network structure, robustness and comparison results' : '网络结构、鲁棒性与对照实验结果'} />
-    <figcaption className="workflow-actions">
-      <a className="workflow-download" href={svg} download="network.svg">{en ? 'Download SVG' : '下载 SVG 图'}</a>
-      <a className="workflow-download" href={csv} download="network.csv">{en ? 'Download CSV' : '下载 CSV 数据'}</a>
-      {markdown && <a className="workflow-download" href={markdown} download="network.md">{en ? 'Download Markdown report' : '下载 Markdown 报告'}</a>}
-    </figcaption>
-  </figure>
-}
-
-function LocalExperiment({ projectId, versionId, directed, options, disabled }: {
-  projectId: string
-  versionId: string
-  directed: boolean
-  options?: NetworkOptions
-  disabled: boolean
-}) {
-  const en = useLocale() === 'en'
-  const active = useRef<AbortController | null>(null)
-  const [running, setRunning] = useState(false)
-  const [error, setError] = useState('')
-  const [links, setLinks] = useState<NetworkExperiment>()
-  useEffect(() => () => active.current?.abort(), [])
-  useEffect(() => () => {
-    if (links) Object.values(links).forEach((url) => URL.revokeObjectURL(url))
-  }, [links])
-
-  async function run() {
-    if (active.current) return
-    const controller = new AbortController()
-    active.current = controller
-    setRunning(true)
-    setError('')
-    try {
-      const result = await runNetworkExperiment(projectId, versionId, directed, options, controller.signal)
-      if (controller.signal.aborted) return
-      setLinks({
-        svg: URL.createObjectURL(new Blob([result.svg], { type: 'image/svg+xml' })),
-        csv: URL.createObjectURL(new Blob([result.csv], { type: 'text/csv;charset=utf-8' })),
-        markdown: URL.createObjectURL(new Blob([result.markdown], { type: 'text/markdown;charset=utf-8' })),
-      })
-    } catch (cause) {
-      if (!controller.signal.aborted) setError(errorMessage(cause))
-    } finally {
-      active.current = null
-      setRunning(false)
-    }
-  }
-
-  return <>
-    <div className="workflow-actions">
-      <button type="button" className="button outline" disabled={disabled || running} onClick={() => void run()}>
-        {running ? (en ? 'Running locally…' : '本机实验运行中…') : (en ? 'Run local experiment' : '运行本机实验')}
-      </button>
-      {running && <button type="button" className="button outline" onClick={() => active.current?.abort()}>
-        {en ? 'Cancel experiment' : '取消实验'}
-      </button>}
-    </div>
-    <p className="workflow-note">{en
-      ? 'Runs locally without a model. Download results before changing inputs. This does not modify the workflow, which runs its own baseline after protocol confirmation.'
-      : '仅在本机计算，无需配置模型，不改变已有工作流。更改输入前请下载结果。工作流在方案确认后会独立运行并保存基线。'}</p>
-    {error && <p role="alert" className="form-error">{error}</p>}
-    {links && <NetworkResults {...links} />}
-  </>
-}
-
 export function WorkflowNetworkOptions({ projectId, draft, preview, disabled, uploading, onUploading, onSaved, onChange }: {
   projectId: string
   draft: NetworkDraft
@@ -234,6 +171,8 @@ export function WorkflowNetworkOptions({ projectId, draft, preview, disabled, up
   const input = useRef<HTMLInputElement>(null)
   const upload = useRef<AbortController | null>(null)
   const [uploadError, setUploadError] = useState('')
+  const [loadingExample, setLoadingExample] = useState(false)
+  const [exampleVersion, setExampleVersion] = useState('')
   const files = useChoices(projectId, listFiles)
   const tasks = useChoices(projectId, listTasks)
   const locked = disabled || uploading
@@ -250,43 +189,63 @@ export function WorkflowNetworkOptions({ projectId, draft, preview, disabled, up
       upload.current.abort()
       onUploading(false)
     }
-  }, [onUploading])
+  }, [onUploading, projectId])
 
-  async function importEdges(file: File) {
+  async function uploadFile(file: File, signal: AbortSignal) {
+    const bytes = await file.arrayBuffer()
+    signal.throwIfAborted()
+    const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    const path = 'data/' + file.name
+    const saved = await saveText(projectId, path, content, '', signal)
+    if (saved.path !== path || saved.content !== content) {
+      throw new ProjectApiError(en ? 'The saved file differs from the upload.' : '上传内容与保存的版本不一致，请核对文件。', 502)
+    }
+    return saved
+  }
+
+  async function importEdges(file: File | 'example') {
     if (locked || upload.current) return
     setUploadError('')
-    if (!edgeExtension.test(file.name) || file.size === 0 || file.size > maxBytes) {
+    const example = file === 'example'
+    if (!example && (!edgeExtension.test(file.name) || file.size === 0 || file.size > maxBytes)) {
       setUploadError(en ? 'Choose a non-empty CSV, TSV, TXT or .edgelist up to 5 MiB.' : '请选择非空的 CSV、TSV、TXT 或 .edgelist 文件，最大 5 MiB。')
       return
     }
     const controller = new AbortController()
     upload.current = controller
     onUploading(true)
+    setLoadingExample(example)
     try {
-      const bytes = await file.arrayBuffer()
-      if (controller.signal.aborted) return
-      const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
-      const path = `data/${file.name}`
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
-      const saved = await saveText(projectId, path, content, '', signal)
-      if (controller.signal.aborted) return
-      if (saved.path !== path || saved.content !== content) {
-        throw new ProjectApiError(en ? 'The saved file differs from the upload.' : '上传内容与保存的版本不一致，请核对文件。', 502)
-      }
-      const { versionId, sha256, size, createdAt } = saved
-      onChange({ directed: false, receipts: draft.receipts, file: { path, versionId, sha256, size, createdAt } })
+      const saved = example
+        ? await saveNetworkExample(projectId, exampleCSV, signal, saveText)
+        : await uploadFile(file, signal)
+      signal.throwIfAborted()
+      const { path, versionId, sha256, size, createdAt } = saved
+      setExampleVersion(example ? versionId : '')
+      onChange({
+        ...(example ? exampleSettings : { directed: false }),
+        receipts: draft.receipts, file: { path, versionId, sha256, size, createdAt },
+      })
       onSaved(path)
       files.load()
     } catch (cause) {
       if (controller.signal.aborted) return
       if (cause instanceof ProjectApiError && cause.status === 409) {
-        setUploadError(en ? 'This path already exists. Rename the file or select its saved version.' : '工作区已有同名文件。请改名上传，或选择已保存的版本。')
+        setUploadError(example
+          ? (en ? 'Both example paths are in use. Your files are unchanged.' : '两个示例路径均已被占用，原文件保持不变。')
+          : (en ? 'This path already exists. Rename the file or select its saved version.' : '工作区已有同名文件。请改名上传，或选择已保存的版本。'))
+      } else if (!example && cause instanceof TypeError) {
+        setUploadError(en ? 'Save the edge list as UTF-8 and retry.' : '请将边表另存为 UTF-8 后重试。')
       } else {
-        setUploadError(cause instanceof TypeError ? (en ? 'Save the edge list as UTF-8 and retry.' : '请将边表另存为 UTF-8 后重试。') : errorMessage(cause))
+        setUploadError(en && !(cause instanceof ProjectApiError) ? 'Could not save the edge list. Please retry.' : errorMessage(cause))
       }
     } finally {
       upload.current = null
-      if (!controller.signal.aborted) onUploading(false)
+      if (!controller.signal.aborted) {
+        setLoadingExample(false)
+        onUploading(false)
+      }
     }
   }
 
@@ -311,13 +270,26 @@ export function WorkflowNetworkOptions({ projectId, draft, preview, disabled, up
           if (file) void importEdges(file)
         }} />
         <button type="button" className="button outline" disabled={locked} onClick={() => input.current?.click()}>
-          {uploading ? (en ? 'Uploading…' : '正在上传…') : (en ? 'Upload edge list' : '上传边表')}
+          {uploading && !loadingExample ? (en ? 'Uploading…' : '正在上传…') : (en ? 'Upload edge list' : '上传边表')}
+        </button>
+        <button type="button" className="button outline" disabled={locked} aria-describedby={id + '-example-hint'}
+          onClick={() => void importEdges('example')}>
+          {loadingExample ? (en ? 'Loading example…' : '正在载入示例…') : (en ? 'Load example' : '载入示例边表')}
         </button>
         <button type="button" className="button outline" disabled={locked || files.loading}
           onClick={() => files.load()}>{en ? 'Refresh files' : '刷新文件'}</button>
         {files.nextCursor && <button type="button" className="button outline" disabled={locked || files.loading}
           onClick={() => files.load(files.nextCursor)}>{en ? 'More files' : '更多文件'}</button>}
       </div>
+      <p id={id + '-example-hint'} className="workflow-note">{en
+        ? 'Load example saves a synthetic CSV to this project and fills in the experiment settings. Identical files are reused, other files are never overwritten.'
+        : '载入示例会将合成边表写入本项目并填好实验参数。内容相同则复用，已有文件不会被覆盖。'}</p>
+      {draft.file && draft.file.versionId === exampleVersion && <p className="workflow-note" role="status">
+        {draft.file.path !== examplePath
+          ? (en ? 'Original file preserved. Example selected at ' : '已保留原文件，示例边表另存于 ')
+          : (en ? 'Synthetic example selected at ' : '已选择合成示例 ')}
+        <bdi>{draft.file.path}</bdi>
+      </p>}
       {uploadError && <p role="alert" className="form-error">{uploadError}</p>}
       {files.error && <p role="alert" className="form-error">{files.error}</p>}
       <p className="workflow-note">{en
@@ -359,8 +331,10 @@ export function WorkflowNetworkOptions({ projectId, draft, preview, disabled, up
           ? 'Remove 1–E edges from the static aggregate. The default is 10% of valid edges, rounded down with a minimum of one. Compare against 100 random trials at the same budget. The null model preserves degrees on the undirected projection.'
           : '在静态聚合网络上删除 1 至 E 条边，默认取有效边数的 10% 向下取整，至少 1 条。以 100 次同预算随机删边作对照。零模型保持无向投影的节点度。'}</p>
         <NetworkPreview preview={preview} directed={draft.directed} />
-        {preview.profile && !preview.error && <LocalExperiment projectId={projectId}
-          versionId={draft.file.versionId} directed={draft.directed} options={preview.options} disabled={locked} />}
+        {preview.profile && !preview.error && <LocalExperiment
+          key={JSON.stringify([projectId, draft.file.versionId, draft.directed, preview.options])}
+          projectId={projectId} disabled={locked}
+          input={{ file: draft.file, directed: draft.directed, options: preview.options, profile: preview.profile }} />}
       </>}
     </div>
     <details className="workflow-artifact-history">

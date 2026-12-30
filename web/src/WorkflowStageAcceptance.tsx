@@ -2,19 +2,22 @@ import { useEffect, useId, useState } from 'react'
 import { useLocale, workflowStepMessage, workflowStepTitle } from './i18n'
 import { errorMessage } from './projects'
 import { isWorkflowAcceptanceFile } from './workflow'
+import { WorkflowDraftEditor } from './WorkflowDraftEditor'
+import type { DraftControls } from './WorkflowDraftEditor'
 import { listFiles, readVersion } from './workspace'
 import type { Document, FilePage, FileRecord } from './workspace'
 import type { AcceptWorkflowInput } from './workflow'
 
 export type AcceptanceTarget = Omit<AcceptWorkflowInput, 'requestId'>
 
-type AcceptanceProps = {
+type AcceptanceProps = DraftControls & {
   projectId: string
   target: Omit<AcceptanceTarget, 'sourceVersionId'>
   stepTitle: string
   disabled: boolean
   pending: boolean
   preferredFile?: FileRecord
+  reload: number
   retryVersionId?: string
   submissionError?: { sourceVersionId: string; message: string }
   onConfirm: (target: AcceptanceTarget) => void
@@ -29,14 +32,31 @@ export function WorkflowStageAcceptance(props: AcceptanceProps) {
   const en = locale === 'en'
   const localizedStep = workflowStepTitle(locale, props.stepTitle)
   const id = useId()
-  const [open, setOpen] = useState(!!props.preferredFile)
+  const [open, setOpen] = useState(!!props.preferredFile || !!props.draftTarget)
+  const [writing, setWriting] = useState(!!props.draftTarget)
   return <section className="workflow-acceptance" aria-label={en ? `Manuscript acceptance: ${localizedStep}` : `稿件验收：${localizedStep}`}>
     <button className="button outline" type="button" aria-expanded={open} aria-controls={id}
-      disabled={props.pending} onClick={() => setOpen((previous) => !previous)}>
-      {en ? `Accept "${localizedStep}" with Saved Manuscript` : `用已保存稿件验收「${localizedStep}」`}
+      disabled={props.pending || !!props.draftTarget} onClick={() => setOpen((previous) => !previous)}>
+      {en ? `Use a manuscript for “${localizedStep}”` : `用稿件验收「${localizedStep}」`}
     </button>
     <div id={id} hidden={!open}>
-      {open && <AcceptanceFiles {...props} />}
+      {open && <div className="workflow-acceptance-fields">
+        <div className="workflow-actions">
+          <button type="button" className="button outline" disabled={props.pending || !!props.draftTarget}
+            aria-pressed={!writing} onClick={() => setWriting(false)}>{en ? 'Saved manuscripts' : '选择已保存稿件'}</button>
+          <button type="button" className="button outline" disabled={props.pending || !!props.draftTarget}
+            aria-pressed={writing} onClick={() => setWriting(true)}>{en ? 'Write a draft' : '写入新稿件'}</button>
+        </div>
+        {writing ? <WorkflowDraftEditor projectId={props.projectId} target={{
+          runId: props.target.runId, stepKey: props.target.stepKey, stepTitle: props.stepTitle,
+        }} draftTarget={props.draftTarget} setDraftTarget={props.setDraftTarget} pending={props.pending}
+          onSaved={props.onSaved} preview={(saved) => <ManuscriptPreview key={saved.versionId}
+            projectId={props.projectId} file={saved} stepTitle={props.stepTitle}
+            disabled={props.disabled} pending={props.pending} retry={props.retryVersionId === saved.versionId}
+            submissionError={props.submissionError?.sourceVersionId === saved.versionId ? props.submissionError.message : undefined}
+            onConfirm={(sourceVersionId) => props.onConfirm({ ...props.target, sourceVersionId })} />} />
+          : <AcceptanceFiles key={props.reload} {...props} />}
+      </div>}
     </div>
   </section>
 }
@@ -78,7 +98,7 @@ function AcceptanceFiles({ projectId, target, stepTitle, disabled, pending, pref
     setQuery({ cursor })
   }
 
-  return <div className="workflow-acceptance-fields">
+  return <>
     <div className="field">
       <label htmlFor={id}>{en ? 'Workspace Manuscript' : '工作区稿件'}</label>
       <select id={id} value={selectedId} disabled={pending || !files.length}
@@ -104,7 +124,7 @@ function AcceptanceFiles({ projectId, target, stepTitle, disabled, pending, pref
       disabled={disabled} pending={pending} retry={retryVersionId === selected.versionId}
       submissionError={submissionError?.sourceVersionId === selected.versionId ? submissionError.message : undefined}
       onConfirm={(sourceVersionId) => onConfirm({ ...target, sourceVersionId })} />}
-  </div>
+  </>
 }
 
 function ManuscriptPreview({ projectId, file, stepTitle, disabled, pending, retry, submissionError, onConfirm }: {

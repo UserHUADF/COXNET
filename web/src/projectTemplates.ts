@@ -1,12 +1,9 @@
 import { isTemplateId, request } from './projects'
 import type { TemplateId } from './projects'
-import { isCourseProfile, isMathModelingContest, isSoftwareVersion } from './workflow'
-import type { CourseProfile, MathModelingContest } from './workflow'
+import { isCourseProfile, isMathModelingContest, isSoftwareVersion, isStepDefinition } from './workflow'
+import type { CourseProfile, MathModelingContest, WorkflowStepDefinition } from './workflow'
 
-interface TemplateStep {
-  key: string
-  title: string
-  checkpoint?: 'confirm' | 'choose-topic'
+interface TemplateStep extends WorkflowStepDefinition {
   optional: boolean
   acceptMarkdown: boolean
   requiresModel: boolean
@@ -52,8 +49,7 @@ function isNumber(value: unknown): value is number {
 }
 
 function isStep(value: unknown): value is TemplateStep {
-  return isRecord(value) && typeof value.key === 'string' && typeof value.title === 'string'
-    && (value.checkpoint === undefined || value.checkpoint === 'confirm' || value.checkpoint === 'choose-topic')
+  return isStepDefinition(value)
     && typeof value.optional === 'boolean' && typeof value.acceptMarkdown === 'boolean'
     && typeof value.requiresModel === 'boolean'
 }

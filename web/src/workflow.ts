@@ -1,9 +1,10 @@
 import { ProjectApiError, request } from './projects'
 import { isFileRecord } from './workspace'
 import type { FileRecord } from './workspace'
+import { manuscriptBytes } from './workflowDraft'
 
 export function isWorkflowAcceptanceFile(file: FileRecord) {
-  return /\.(md|markdown)$/i.test(file.path) && file.size > 0 && file.size <= 32 * 1024
+  return /\.(md|markdown)$/i.test(file.path) && file.size > 0 && file.size <= manuscriptBytes
 }
 
 export const runStatusLabels = {
@@ -35,9 +36,11 @@ export const stepStatusLabels = {
   INTERRUPTED: '已中断',
 } as const
 
-interface WorkflowStepDefinition {
+export interface WorkflowStepDefinition {
   key: string
   title: string
+  checkpoint?: 'confirm' | 'choose-topic'
+  acceptMarkdown?: boolean
   requiresModel?: boolean
   optional?: boolean
   dependsOn?: string[]
@@ -310,6 +313,12 @@ export interface WorkflowRun extends WorkflowRunSummary {
 export interface WorkflowSnapshot {
   run: WorkflowRun | null
   modelConfigured: boolean
+  defaultCheckpoints?: boolean
+  defaultMaxStepRetries?: number
+  maxModelRuns?: number
+  modelRunsUsed?: number
+  verifiedSourceCount?: number
+  localRanges?: boolean
   modelOptions?: WorkflowModelOption[]
   contests?: MathModelingContest[]
   softwarePdfConfigured?: boolean
@@ -373,9 +382,11 @@ export function isWorkflowActive(run: WorkflowRun | null) {
   return status === 'QUEUED' || status === 'RUNNING' || status === 'PAUSING' || status === 'CANCELLING'
 }
 
-function isStepDefinition(value: unknown): value is WorkflowStepDefinition {
+export function isStepDefinition(value: unknown): value is WorkflowStepDefinition {
   const step = value as Partial<WorkflowStepDefinition> | null
   return !!step && typeof step.key === 'string' && /^[a-z][a-z0-9-]*$/.test(step.key) && typeof step.title === 'string'
+    && (step.checkpoint === undefined || step.checkpoint === 'confirm' || step.checkpoint === 'choose-topic')
+    && (step.acceptMarkdown === undefined || typeof step.acceptMarkdown === 'boolean')
     && (step.requiresModel === undefined || typeof step.requiresModel === 'boolean')
     && (step.optional === undefined || typeof step.optional === 'boolean')
     && (step.dependsOn === undefined || (Array.isArray(step.dependsOn) && step.dependsOn.every((dep) => typeof dep === 'string')))
@@ -592,6 +603,12 @@ function isRun(value: unknown): value is WorkflowRun {
 function isSnapshot(value: unknown): value is WorkflowSnapshot {
   const snapshot = value as Partial<WorkflowSnapshot> | null
   return !!snapshot && typeof snapshot.modelConfigured === 'boolean'
+    && (snapshot.localRanges === undefined || typeof snapshot.localRanges === 'boolean')
+    && (snapshot.defaultCheckpoints === undefined || typeof snapshot.defaultCheckpoints === 'boolean')
+    && (snapshot.defaultMaxStepRetries === undefined || (Number.isInteger(snapshot.defaultMaxStepRetries)
+      && snapshot.defaultMaxStepRetries >= 1 && snapshot.defaultMaxStepRetries <= 5))
+    && [snapshot.maxModelRuns, snapshot.modelRunsUsed, snapshot.verifiedSourceCount]
+      .every((n) => n === undefined || (Number.isSafeInteger(n) && n >= 0))
     && (snapshot.modelOptions === undefined || (Array.isArray(snapshot.modelOptions)
       && snapshot.modelOptions.every(isWorkflowModelOption)
       && new Set(snapshot.modelOptions.map(({ id }) => id)).size === snapshot.modelOptions.length))

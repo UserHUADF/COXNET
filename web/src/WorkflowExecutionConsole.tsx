@@ -1,343 +1,259 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import {
-  promoteProjectLesson,
-  readProjectHITL,
-  readTaskTrace,
-  saveProjectHITL,
-} from './executorApi'
-import type { HITLMode, ProjectHITLState, TraceEntry } from './executorApi'
-import { errorMessage } from './projects'
+import { promoteProjectLesson, readProjectHITL, saveProjectHITL } from './executorApi'
+import type { HITLMode, ProjectHITLState } from './executorApi'
+import { useLocale } from './i18n'
 import type { WorkflowRun } from './workflow'
+import { WorkflowExecutionTrace } from './WorkflowExecutionTrace'
+import './workflowExecutionConsole.css'
 
-const hitlModes: ReadonlyArray<{ id: HITLMode; label: string; hint: string }> = [
+type ConsoleProps = { projectId: string; run: WorkflowRun | null | undefined }
+
+const modes: ReadonlyArray<{ id: HITLMode; label: [string, string]; hint: [string, string] }> = [
   {
-    id: 'co-pilot',
-    label: '协同把关（默认推荐）',
-    hint: '常规步骤自动推进，选题/大纲/定稿关键检查点暂停由研究者拍板。',
+    id: 'co-pilot', label: ['协同把关', 'Co-pilot'],
+    hint: ['按本轮工作流的检查点设置暂停，等待人工确认。',
+      'Pause for review at the checkpoints enabled for this run.'],
   },
   {
-    id: 'gate-auto',
-    label: '夜间托管（Gate-Auto）',
-    hint: '中间检查点通过确定性门禁后自动续跑；触发四类异常条件时 SmartPause 自动熔断。',
+    id: 'gate-auto', label: ['自动托管', 'Gate-auto'],
+    hint: ['跳过模板检查点，检测到异常时智能暂停。若本轮要求逐步确认，该设置仍生效。',
+      'Skip template checkpoints and pause on detected issues. Explicit step confirmations still apply.'],
   },
   {
-    id: 'step-by-step',
-    label: '逐精雕（Step-by-Step）',
-    hint: '每完成一个工作流步骤均暂停，待人工审阅确认后再推进下一步。',
+    id: 'step-by-step', label: ['逐步确认', 'Step-by-step'],
+    hint: ['每步完成后等待人工确认，再执行下一步。',
+      'Wait for approval before moving to each next step.'],
   },
 ]
 
-const promotableSkills: ReadonlyArray<{ id: string; label: string }> = [
-  { id: 'academic-paper', label: 'academic-paper（学术论文写作总纲）' },
-  { id: 'section-drafting', label: 'section-drafting（分节撰写与符号黑板）' },
-  { id: 'lit-synthesis', label: 'lit-synthesis（文献综述与三库验真）' },
-  { id: 'manuscript-audit', label: 'manuscript-audit（独立盲审与预检规则）' },
-  { id: 'experiment-design', label: 'experiment-design（实验设计与可复现校验）' },
-  { id: 'publication-figure', label: 'publication-figure（出版级科研绘图规范）' },
-  { id: 'complex-networks', label: 'complex-networks（复杂网络与相变分析）' },
+const skills = [
+  ['academic-paper', '学术论文写作', 'Academic writing'],
+  ['section-drafting', '分节撰写与符号管理', 'Section drafting and notation'],
+  ['lit-synthesis', '文献综述与验真', 'Literature synthesis and verification'],
+  ['manuscript-audit', '盲审与预检', 'Blind review and preflight'],
+  ['experiment-design', '实验设计与可复现性', 'Experiment design and reproducibility'],
+  ['publication-figure', '科研绘图', 'Publication figures'],
+  ['complex-networks', '复杂网络与相变分析', 'Complex networks and phase transitions'],
 ]
 
-const eventKindLabels: Readonly<Record<string, string>> = {
-  session_init: '会话启动',
-  thinking: '推理思考',
-  assistant_text: '阶段输出',
-  tool_call: '调用工具',
-  tool_result: '工具回执',
-  peer_critic: '异构互审 MCP',
-  gate_repair: '门禁热修补 (--resume)',
-  usage_done: '执行计量',
-  stderr_warn: '运行时提示',
+function pauseReason(reason: string | undefined, en: boolean) {
+  switch (reason) {
+    case 'gate_repair_exhausted':
+      return en ? 'The gate still failed after two repair attempts. Review the failed step.'
+        : '连续两次修复后仍未通过门禁，请检查失败的步骤。'
+    case 'core_claim_refuted':
+      return en ? 'A core claim was refuted. Review the claim ledger before proceeding.'
+        : '有核心主张被推翻，请检查主张账本后再决定研究方向。'
+    case 'review_score_stalled':
+      return en ? 'The latest review score did not improve. Compare the last two reviews.'
+        : '最近一轮审稿得分没有提高，请对照最近两轮的审稿意见。'
+    case 'token_budget_threshold':
+      return en ? 'Model calls reached at least 90% of the project limit. Check the remaining budget.'
+        : '项目模型调用次数已达到上限的 90% 或以上，请核对剩余额度。'
+    default:
+      return en ? 'Review the project and its latest step before continuing.' : '请先核对项目和最近的执行步骤。'
+  }
 }
 
-export function WorkflowExecutionConsole({ projectId, run }: {
-  projectId: string
-  run: WorkflowRun | null | undefined
-}) {
+function withTimeout(signal: AbortSignal) {
+  return AbortSignal.any([signal, AbortSignal.timeout(15000)])
+}
+
+// A write belongs to the mounted project. Do not silently retry a mutation
+// after a network error: the server may already have applied it.
+function useProjectWrite() {
+  const active = useRef<AbortController | null>(null)
+  const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  useEffect(() => () => active.current?.abort(), [])
+
+  async function save<T>(write: (signal: AbortSignal) => Promise<T>) {
+    if (active.current) return
+    const controller = new AbortController()
+    active.current = controller
+    setState('saving')
+    try {
+      const result = await write(withTimeout(controller.signal))
+      if (controller.signal.aborted) return
+      setState('saved')
+      return result
+    } catch {
+      if (!controller.signal.aborted) setState('error')
+    } finally {
+      active.current = null
+    }
+  }
+  return { save, state, saving: state === 'saving', clear: () => setState('idle') }
+}
+
+function ReviewMode({ projectId, run }: ConsoleProps) {
+  const en = useLocale() === 'en'
   const id = useId()
+  const read = useRef<AbortController | null>(null)
   const [hitl, setHitl] = useState<ProjectHITLState | null>(null)
-  const [savingHitl, setSavingHitl] = useState(false)
-  const [hitlError, setHitlError] = useState('')
-
-  // Trace drawer state
-  const [traceOpen, setTraceOpen] = useState(false)
-  const [selectedTaskId, setSelectedTaskId] = useState('')
-  const [traceEvents, setTraceEvents] = useState<TraceEntry[]>([])
-  const [traceActive, setTraceActive] = useState(false)
-  const [traceError, setTraceError] = useState('')
-
-  // Lesson promotion state
-  const [promoteOpen, setPromoteOpen] = useState(false)
-  const [targetSkill, setTargetSkill] = useState('academic-paper')
-  const [ruleSummary, setRuleSummary] = useState('')
-  const [promoting, setPromoting] = useState(false)
-  const [promoteFeedback, setPromoteFeedback] = useState('')
-  const [promoteError, setPromoteError] = useState('')
-
-  // Refresh HITL state whenever project or workflow run status changes
-  useEffect(() => {
-    if (savingHitl) return
-    const controller = new AbortController()
-    readProjectHITL(projectId, controller.signal)
-      .then((state) => {
-        if (!controller.signal.aborted) setHitl(state)
-      })
-      .catch(() => { /* optional enhancement */ })
-    return () => controller.abort()
-  }, [projectId, run?.runId, run?.status, run?.revision, savingHitl])
-
-  // Older servers expose a task ID only after the step produces an artifact.
-  const traceableSteps = (run?.steps ?? []).flatMap((step) => {
-    const taskId = step.taskId ?? step.artifactId
-    return taskId ? [{ ...step, taskId }] : []
-  })
-  const traceStep = traceableSteps.find((step) => step.taskId === selectedTaskId)
-    ?? traceableSteps.find((step) => step.status === 'RUNNING' || step.status === 'CANCELLING')
-    ?? traceableSteps.at(-1)
-  const effectiveTaskId = traceStep?.taskId ?? ''
+  const [readError, setReadError] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const { save, state, saving } = useProjectWrite()
 
   useEffect(() => {
-    setTraceEvents([])
-    setTraceActive(false)
-    setTraceError('')
-    if (!traceOpen || !effectiveTaskId) return
+    if (saving) return
     const controller = new AbortController()
-    let es: EventSource | null = null
-    let retryTimer: number | undefined
-
-    const read = () => readTaskTrace(projectId, effectiveTaskId, controller.signal)
-      .then((snap) => {
+    read.current = controller
+    readProjectHITL(projectId, withTimeout(controller.signal))
+      .then((value) => {
         if (controller.signal.aborted) return
-        setTraceEvents(snap.events)
-        setTraceActive(snap.active)
-        if (!snap.active && traceStep?.status === 'RUNNING' && !snap.events.length) {
-          retryTimer = window.setTimeout(read, 2000)
+        if (value.projectId !== projectId || !modes.some(({ id }) => id === value.mode)) {
+          setReadError(true)
+          return
         }
-        if (snap.active && typeof EventSource !== 'undefined') {
-          const streamUrl = `/api/v1/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(effectiveTaskId)}/trace?stream=1`
-          es = new EventSource(streamUrl)
-          es.addEventListener('trace', (ev) => {
-            if (controller.signal.aborted) return
-            try {
-              const entry = JSON.parse((ev as MessageEvent<string>).data) as TraceEntry
-              setTraceEvents((prev) => (prev.some((item) => item.seq === entry.seq) ? prev : [...prev, entry]))
-            } catch { /* ignore malformed frame */ }
-          })
-          es.addEventListener('done', () => {
-            if (controller.signal.aborted) return
-            setTraceActive(false)
-            es?.close()
-          })
-          es.onerror = () => {
-            if (controller.signal.aborted) return
-            setTraceActive(false)
-            es?.close()
-            retryTimer = window.setTimeout(read, 2000)
-          }
-        }
+        setHitl(value)
+        setReadError(false)
       })
-      .catch((cause: unknown) => {
-        if (!controller.signal.aborted) setTraceError(errorMessage(cause))
-      })
+      .catch(() => { if (!controller.signal.aborted) setReadError(true) })
+    return () => controller.abort()
+  }, [projectId, run?.runId, run?.status, run?.revision, attempt, saving])
 
-    void read()
-    return () => {
-      controller.abort()
-      window.clearTimeout(retryTimer)
-      es?.close()
-    }
-  }, [projectId, traceOpen, effectiveTaskId, traceStep?.status])
-
-  async function changeHitlMode(nextMode: HITLMode) {
-    if (savingHitl) return
-    setSavingHitl(true)
-    setHitlError('')
-    try {
-      const updated = await saveProjectHITL(projectId, nextMode)
-      setHitl(updated)
-    } catch (cause) {
-      setHitlError(errorMessage(cause))
-    } finally {
-      setSavingHitl(false)
-    }
+  async function change(mode: HITLMode) {
+    read.current?.abort()
+    const updated = await save(async (signal) => {
+      const result = await saveProjectHITL(projectId, mode, signal)
+      if (result.projectId !== projectId || result.mode !== mode) throw new Error()
+      return result
+    })
+    if (updated) setHitl(updated)
   }
 
-  async function handlePromoteLesson(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (promoting || !ruleSummary.trim()) return
-    setPromoting(true)
-    setPromoteError('')
-    setPromoteFeedback('')
-    try {
-      const receipt = await promoteProjectLesson(projectId, {
-        targetSkill,
-        ruleSummary: ruleSummary.trim(),
-      })
-      setRuleSummary('')
-      setPromoteFeedback(`已将该避坑规则晋升写入全局 ${receipt.skillFile}。`)
-    } catch (cause) {
-      setPromoteError(errorMessage(cause))
-    } finally {
-      setPromoting(false)
-    }
-  }
-
-  const activeMode = hitl?.mode ?? 'co-pilot'
-  const activeModeMeta = hitlModes.find((m) => m.id === activeMode) ?? hitlModes[0]
-
-  return (
-    <div className="workflow-exec-console">
-      {/* 3-Tier HITL Mode Switcher */}
-      <div className="workflow-hitl-bar" role="group" aria-label="三级人机协同档位">
-        <div className="workflow-hitl-header">
-          <strong>人机协同档位（HITL）</strong>
-          <div className="workflow-hitl-pills">
-            {hitlModes.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`workflow-hitl-pill${activeMode === item.id ? ' is-active' : ''}`}
-                aria-pressed={activeMode === item.id}
-                disabled={savingHitl}
-                onClick={() => void changeHitlMode(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <p className="workflow-note">{activeModeMeta.hint}</p>
-        {hitlError && <p className="form-error" role="alert">{hitlError}</p>}
+  const active = readError ? undefined : modes.find(({ id }) => hitl?.mode === id)
+  const paused = hitl?.smartPaused && !readError
+  return <div className="workflow-hitl-bar" role="group" aria-labelledby={id}>
+    <div className="workflow-hitl-header">
+      <strong id={id}>{en ? 'Project review mode' : '项目协同模式'}</strong>
+      <div className="workflow-hitl-pills">
+        {modes.map((mode) => <button key={mode.id} type="button"
+          className={`workflow-hitl-pill${active === mode ? ' is-active' : ''}`}
+          aria-pressed={active === mode} aria-describedby={paused ? `${id}-notice` : undefined}
+          title={mode.hint[en ? 1 : 0]} disabled={saving || !active || active === mode}
+          onClick={() => void change(mode.id)}>
+          {mode.label[en ? 1 : 0]}
+        </button>)}
       </div>
-
-      {/* SmartPause Circuit Breaker Banner */}
-      {hitl?.smartPaused && (
-        <div className="workflow-smartpause-banner" role="alert">
-          <div>
-            <strong>SmartPause 智能熔断已触发（{hitl.smartPauseReason || '安全拦截'}）</strong>
-            <p className="workflow-note">
-              {hitl.smartPauseMessage || '检测到核心主张证伪、门禁自愈耗尽或审稿得分停滞，已自动暂停无人值守连跑，等待研究者人工拍板。'}
-            </p>
-          </div>
-          <button
-            type="button"
-            className="button outline"
-            disabled={savingHitl}
-            onClick={() => void changeHitlMode('co-pilot')}
-          >
-            确认已知悉并恢复为协同把关
-          </button>
-        </div>
-      )}
-
-      {/* CLI Real-Time Execution Trace Drawer & Lesson Promotion */}
-      <div className="workflow-exec-tools">
-        <button
-          type="button"
-          className="button outline"
-          aria-expanded={traceOpen}
-          onClick={() => setTraceOpen((v) => !v)}
-        >
-          {traceOpen ? '收起 CLI 执行轨迹抽屉' : '查看 CLI 沙箱执行轨迹'}
-          {traceActive ? ' · 实时推流中' : ''}
-        </button>
-        <button
-          type="button"
-          className="button outline"
-          aria-expanded={promoteOpen}
-          onClick={() => setPromoteOpen((v) => !v)}
-        >
-          {promoteOpen ? '收起经验晋升面板' : '晋升项目避坑经验至全局 Skill'}
-        </button>
-      </div>
-
-      {traceOpen && (
-        <div className="workflow-trace-drawer" aria-label="CLI 沙箱实时执行轨迹">
-          <div className="workflow-trace-toolbar">
-            <label htmlFor={`${id}-trace-step`}>选择工作流步骤：</label>
-            {traceableSteps.length > 0 ? (
-              <select
-                id={`${id}-trace-step`}
-                value={effectiveTaskId}
-                onChange={(e) => setSelectedTaskId(e.currentTarget.value)}
-              >
-                {traceableSteps.map((st) => (
-                  <option key={st.key} value={st.taskId}>
-                    {st.title}（{st.status} · {st.taskId}）
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="workflow-note">启动并执行步骤后即可在此查看 CLI 推理、工具调用、Peer MCP 互审与热修补轨迹。</span>
-            )}
-          </div>
-          {traceError && <p className="form-error" role="alert">{traceError}</p>}
-          {effectiveTaskId && traceEvents.length === 0 && !traceError && (
-            <p className="workflow-note">该步骤暂无 CLI 轨迹记录（或由旧版直连通道生成）。</p>
-          )}
-          {traceEvents.length > 0 && (
-            <ol className="workflow-trace-list">
-              {traceEvents.map((item) => {
-                const ev = item.event
-                const label = eventKindLabels[ev.kind] ?? ev.kind
-                return (
-                  <li key={item.seq} className={`workflow-trace-item kind-${ev.kind}`}>
-                    <div className="workflow-trace-meta">
-                      <span className="workflow-trace-badge">{label}</span>
-                      {item.engine && <code>{item.engine}</code>}
-                      {ev.model && <code>{ev.model}</code>}
-                      {ev.toolName && <strong>{ev.toolName}</strong>}
-                      {ev.repairRound ? <span>第 {ev.repairRound} 轮热修补</span> : null}
-                      {ev.kind === 'usage_done' && (
-                        <span>
-                          输入 {ev.inputTokens ?? 0}（缓存命中 {ev.cachedTokens ?? 0}）· 输出 {ev.outputTokens ?? 0} tokens
-                        </span>
-                      )}
-                    </div>
-                    {(ev.text || ev.toolInput || ev.toolResult) && (
-                      <pre className="workflow-trace-detail">
-                        {ev.text || ev.toolInput || ev.toolResult}
-                      </pre>
-                    )}
-                  </li>
-                )
-              })}
-            </ol>
-          )}
-        </div>
-      )}
-
-      {promoteOpen && (
-        <form className="workflow-promote-box" onSubmit={(e) => void handlePromoteLesson(e)}>
-          <p className="workflow-note">
-            当项目内 <code>research/lessons-learned.md</code> 沉淀了具有跨项目复用价值的门禁修复经验时，可在此人工审核并晋升至全局 Skill（系统绝不后台静默篡改全局 Skill）。
-          </p>
-          <div className="model-config-grid">
-            <div className="field">
-              <label htmlFor={`${id}-skill`}>目标全局 Skill</label>
-              <select id={`${id}-skill`} value={targetSkill} disabled={promoting}
-                onChange={(e) => setTargetSkill(e.currentTarget.value)}>
-                {promotableSkills.map((sk) => (
-                  <option key={sk.id} value={sk.id}>{sk.label}</option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor={`${id}-rule`}>提炼后的通用避坑规则（写入目标 SKILL.md）</label>
-              <input id={`${id}-rule`} type="text" value={ruleSummary} disabled={promoting} required
-                placeholder="例如：在生成方法章节公式前必须先读取 MANUSCRIPT_BLACKBOARD.json 核对已锁定符号"
-                onChange={(e) => setRuleSummary(e.currentTarget.value)} />
-            </div>
-          </div>
-          <div className="workflow-actions">
-            <button type="submit" className="button primary" disabled={promoting || !ruleSummary.trim()}>
-              {promoting ? '正在晋升写入…' : '确认晋升至全局 Skill'}
-            </button>
-          </div>
-          {promoteFeedback && <p className="model-config-saved" role="status">{promoteFeedback}</p>}
-          {promoteError && <p className="form-error" role="alert">{promoteError}</p>}
-        </form>
-      )}
     </div>
-  )
+    {readError ? <div className="workflow-actions">
+      <p className="form-error" role="alert">
+        {en ? 'Could not verify the review mode or SmartPause status.' : '无法核对协同模式和智能暂停状态。'}
+      </p>
+      <button type="button" className="button outline workflow-refresh" onClick={() => setAttempt((n) => n + 1)}>
+        {en ? 'Retry' : '重新读取'}
+      </button>
+    </div> : <p className="workflow-note" role="status">
+      {saving ? (en ? 'Saving review mode…' : '正在保存协同模式…')
+        : active ? active.hint[en ? 1 : 0] : (en ? 'Checking review mode…' : '正在读取协同模式…')}
+    </p>}
+    {state === 'error' && <p className="form-error" role="alert">
+      {en ? 'Save could not be confirmed. Check the latest mode before retrying.' : '无法确认保存结果，请核对最新模式后重试。'}
+    </p>}
+    {paused && <div className="workflow-smartpause-banner" role="alert">
+      <div>
+        <strong>{en ? 'Project SmartPause record' : '项目智能暂停记录'}</strong>
+        <p className="workflow-note">{pauseReason(hitl.smartPauseReason, en)}</p>
+        <p id={`${id}-notice`} className="workflow-note">
+          {en ? 'Changing the mode or acknowledging this record clears it. Neither action resumes a run.'
+            : '切换模式或确认后会清除此记录，工作流不会自动继续。'}
+        </p>
+      </div>
+      <button type="button" className="button outline" disabled={saving} onClick={() => void change(hitl.mode)}>
+        {en ? 'Acknowledge and keep mode' : '确认并保留当前模式'}
+      </button>
+    </div>}
+    {run?.status === 'PAUSED' && <p className="workflow-note">
+      {en ? 'This run is paused. After reviewing it, choose “Continue Incomplete Steps” to resume.'
+        : '本轮已暂停。核对后，可点击“继续未完成的步骤”恢复执行。'}
+    </p>}
+  </div>
+}
+
+function LessonForm({ projectId, id }: { projectId: string; id: string }) {
+  const en = useLocale() === 'en'
+  const [targetSkill, setTargetSkill] = useState(skills[0][0])
+  const [summary, setSummary] = useState('')
+  const { save, state, saving, clear } = useProjectWrite()
+  const ruleSummary = summary.trim()
+  const bytes = new TextEncoder().encode(ruleSummary).length
+  const valid = bytes > 0 && bytes <= 1024
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!valid || saving) return
+    const saved = await save(async (signal) => {
+      const receipt = await promoteProjectLesson(projectId, { targetSkill, ruleSummary }, signal)
+      if (receipt.projectId !== projectId || receipt.targetSkill !== targetSkill) throw new Error()
+      return receipt
+    })
+    if (saved) setSummary('')
+  }
+
+  return <form id={id} className="workflow-promote-box" onSubmit={(event) => void submit(event)}>
+    <p className="workflow-note">
+      {en ? <>Review <code>research/lessons-learned.md</code> first. Confirming adds this rule to the global skill for all projects. Remove private details.</>
+        : <>请先核对 <code>research/lessons-learned.md</code> 并删去敏感信息。确认后，规则将写入全局技能，供所有项目使用。</>}
+    </p>
+    <div className="model-config-grid">
+      <div className="field">
+        <label htmlFor={`${id}-skill`}>{en ? 'Global skill' : '目标全局技能'}</label>
+        <select id={`${id}-skill`} value={targetSkill} disabled={saving}
+          onChange={(e) => { clear(); setTargetSkill(e.currentTarget.value) }}>
+          {skills.map(([key, zh, english]) => <option key={key} value={key}>{en ? english : zh} · {key}</option>)}
+        </select>
+      </div>
+      <div className="field">
+        <label htmlFor={`${id}-rule`}>{en ? 'Reviewed rule for SKILL.md' : '经审核的通用规则（写入 SKILL.md）'}</label>
+        <input id={`${id}-rule`} type="text" value={summary} disabled={saving} required
+          aria-describedby={`${id}-bytes`} aria-invalid={bytes > 1024}
+          onChange={(e) => { clear(); setSummary(e.currentTarget.value) }} />
+        <span id={`${id}-bytes`} className={bytes > 1024 ? 'form-error' : 'workflow-note'}>
+          {bytes} / 1024 {en ? 'UTF-8 bytes' : 'UTF-8 字节'}
+        </span>
+      </div>
+    </div>
+    <div className="workflow-actions">
+      <button type="submit" className="button primary" disabled={saving || !valid}>
+        {saving ? (en ? 'Saving…' : '正在写入…') : (en ? 'Confirm and Add to Global Skill' : '确认写入全局技能')}
+      </button>
+    </div>
+    {state === 'saved' && <p className="model-config-saved" role="status">
+      {en ? `Rule saved to the global skill “${targetSkill}”.` : `规则已写入全局技能「${targetSkill}」。`}
+    </p>}
+    {state === 'error' && <p className="form-error" role="alert">
+      {en ? 'Save could not be confirmed. Check the project lesson log and the target skill before retrying.'
+        : '无法确认写入结果，请核对项目经验记录和目标全局技能后再重试。'}
+    </p>}
+  </form>
+}
+
+export function WorkflowExecutionConsole(props: ConsoleProps) {
+  return <ProjectConsole key={props.projectId} {...props} />
+}
+
+function ProjectConsole({ projectId, run }: ConsoleProps) {
+  const id = useId()
+  const en = useLocale() === 'en'
+  const [traceOpen, setTraceOpen] = useState(false)
+  const [promoteOpen, setPromoteOpen] = useState(false)
+  return <div className="workflow-exec-console">
+    <ReviewMode projectId={projectId} run={run} />
+    <div className="workflow-exec-tools">
+      <button type="button" className="button outline" aria-expanded={traceOpen}
+        aria-controls={traceOpen ? `${id}-trace` : undefined} onClick={() => setTraceOpen((v) => !v)}>
+        {traceOpen ? (en ? 'Hide Execution Trace' : '收起执行轨迹') : (en ? 'View Execution Trace' : '查看执行轨迹')}
+      </button>
+      <button type="button" className="button outline" aria-expanded={promoteOpen}
+        aria-controls={promoteOpen ? `${id}-lesson` : undefined} onClick={() => setPromoteOpen((v) => !v)}>
+        {promoteOpen ? (en ? 'Hide Lesson Form' : '收起经验面板') : (en ? 'Add Lesson to Global Skill' : '将项目经验写入全局技能')}
+      </button>
+    </div>
+    {traceOpen && <WorkflowExecutionTrace key={run?.runId} projectId={projectId} run={run} id={`${id}-trace`} />}
+    <div hidden={!promoteOpen}>
+      <LessonForm projectId={projectId} id={`${id}-lesson`} />
+    </div>
+  </div>
 }

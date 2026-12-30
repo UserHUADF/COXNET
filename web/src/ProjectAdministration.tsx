@@ -294,7 +294,7 @@ export function ProjectAdministration({ project, onUpdated, onDeleted }: Project
           {pending === 'archive' ? '正在归档…' : pending === 'restore' ? '正在恢复…' : archived ? '恢复项目' : '归档项目'}
         </button>
         <form action={projectArchiveExportPath(project.projectId)} method="post" target="_blank" rel="noopener">
-          <button className="button outline" type="submit">导出项目归档 ZIP</button>
+          <button className="button outline" type="submit">{locale === 'en' ? 'Export project ZIP' : '导出项目归档 ZIP'}</button>
         </form>
         <button
           className="button outline project-danger-button"

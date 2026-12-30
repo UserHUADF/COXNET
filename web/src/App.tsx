@@ -1,20 +1,14 @@
-import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
-import { ComputeNode } from './ComputeNode'
-import { CreateProjectForm } from './CreateProjectForm'
 import type { CreateProjectLaunchOptions } from './CreateProjectForm'
 import {
   ArchiveIcon, BrandMarkIcon, CheckShieldIcon, ChevronRightIcon, CopilotPaneIcon,
   CpuIcon, PlusIcon, ServerIcon, SidebarToggleIcon,
 } from './Icons'
-import { ModelConnection } from './ModelConnection'
 import { readReviewLink } from './notificationApi'
 import type { ReviewLink } from './notificationApi'
 import { Notifications } from './Notifications'
-import { ProjectArchiveImport } from './ProjectArchiveImport'
-import { ProjectDetails } from './ProjectDetails'
 import type { ProjectDomainTab } from './ProjectDetails'
-import { ProjectDraftPanel } from './ProjectDraftPanel'
 import { ProjectList, useProjectList } from './ProjectList'
 import { MeteorEffect } from './MeteorEffect'
 import { listProjectTemplates } from './projectTemplates'
@@ -23,15 +17,24 @@ import { errorMessage } from './projects'
 import type { Project } from './projects'
 import type { TaskLink } from './tasks'
 import type { WorkflowRunLink } from './WorkflowRunHistory'
-import { WorkspaceBackup } from './WorkspaceBackup'
-import { WorkspaceComponents } from './WorkspaceComponents'
 import { WorkbenchAssistant } from './WorkbenchAssistant'
 import type { AssistantQuickTarget } from './WorkbenchAssistant'
 import { useWorkbenchPreferences, WorkbenchPreferences } from './WorkbenchPreferences'
 import { LocaleProvider, t } from './i18n'
+import { lazyPanel, MountOnVisit } from './LazyPanel'
+import { usePanelFocus } from './usePanelFocus'
+// The shell and several domains share workspace notes and workflow summary styles.
+import './workspace.css'
+import './workflow.css'
 
 type Catalog = { kind: 'loading' } | { kind: 'ready'; items: ProjectTemplate[] } | { kind: 'error'; message: string }
 type SystemSection = 'model' | 'compute' | 'backup' | 'components'
+const systemSelectors: Record<SystemSection, string> = {
+  model: '.model-connection:not(#compute-node)',
+  compute: '#compute-node',
+  backup: '.workspace-backup',
+  components: '.workspace-components',
+}
 type CreateModeTab = 'form' | 'draft' | 'import'
 
 export type ProjectTarget =
@@ -62,7 +65,7 @@ function sameSelection(a: Selection, b: Selection) {
     && aReview?.reviewKind === bReview?.reviewKind
 }
 
-function projectUrl(projectId: string | null, target?: ProjectTarget) {
+function projectUrl(projectId: string | null, target?: ProjectTarget, initialTab?: ProjectDomainTab) {
   const url = new URL(window.location.href)
   const previousProject = url.searchParams.get('project')
   if (projectId === null) url.searchParams.delete('project')
@@ -71,6 +74,7 @@ function projectUrl(projectId: string | null, target?: ProjectTarget) {
     url.searchParams.delete('tab')
     url.searchParams.delete('scriptRun')
   }
+  if (projectId && initialTab) url.searchParams.set('tab', initialTab)
   if (projectId !== null && target?.taskId) {
     url.searchParams.set('tab', 'compute')
     url.searchParams.set('task', target.taskId)
@@ -108,6 +112,14 @@ function readCopilotDefault(): boolean {
   return typeof window !== 'undefined' && window.innerWidth >= 1360
 }
 
+const ComputeNode = lazyPanel('section.computeNode', async () => (await import('./ComputeNode')).ComputeNode)
+const CreateProjectForm = lazyPanel('shell.createTabForm', async () => (await import('./CreateProjectForm')).CreateProjectForm)
+const ModelConnection = lazyPanel('section.modelConnection', async () => (await import('./ModelConnection')).ModelConnection)
+const ProjectArchiveImport = lazyPanel('section.archiveImport', async () => (await import('./ProjectArchiveImport')).ProjectArchiveImport)
+const ProjectDetails = lazyPanel('app.projectDetails', async () => (await import('./ProjectDetails')).ProjectDetails)
+const ProjectDraftPanel = lazyPanel('shell.createTabDraft', async () => (await import('./ProjectDraftPanel')).ProjectDraftPanel)
+const WorkspaceBackup = lazyPanel('section.workspaceBackup', async () => (await import('./WorkspaceBackup')).WorkspaceBackup)
+const WorkspaceComponents = lazyPanel('section.workspaceComponents', async () => (await import('./WorkspaceComponents')).WorkspaceComponents)
 const QuestionnaireRespond = lazy(() => import('./QuestionnaireRespond'))
 
 export function App() {
@@ -126,7 +138,10 @@ function Workbench() {
   const { projectId: selectedId, target } = selection
   const [projectLaunch, setProjectLaunch] = useState<(CreateProjectLaunchOptions & { projectId: string }) | undefined>()
   const [catalog, setCatalog] = useState<Catalog>({ kind: 'loading' })
-  const [systemSection, setSystemSection] = useState<SystemSection | null>(null)
+  const [systemView, setSystemView] = useState<{ section: SystemSection } | null>(null)
+  const systemSection = systemView?.section ?? null
+  const systemRoot = useRef<HTMLDivElement>(null)
+  usePanelFocus(systemRoot, systemSection ? systemSelectors[systemSection] : undefined, systemView ?? undefined)
   const [modelRevision, setModelRevision] = useState(0)
   const [createTab, setCreateTab] = useState<CreateModeTab>('form')
   const [copilotOpen, setCopilotOpen] = useState<boolean>(readCopilotDefault)
@@ -154,8 +169,9 @@ function Workbench() {
   const syncSelection = useEffectEvent(() => {
     const next = selectedFromUrl()
     if (sameSelection(next, selection)) return
-    setSystemSection(null)
+    setSystemView(null)
     focusOnNavigate.current = true
+    setRequestedTab(undefined)
     setSelection(next)
   })
 
@@ -172,10 +188,11 @@ function Workbench() {
     }
   }, [selection, systemSection])
 
-  function navigate(projectId: string | null, nextTarget?: ProjectTarget) {
-    setSystemSection(null)
+  function navigate(projectId: string | null, nextTarget?: ProjectTarget, initialTab?: ProjectDomainTab) {
+    setSystemView(null)
+    setRequestedTab(undefined)
     const next = { projectId, target: nextTarget }
-    if (!sameSelection(next, selectedFromUrl())) window.history.pushState(null, '', projectUrl(projectId, nextTarget))
+    if (!sameSelection(next, selectedFromUrl())) window.history.pushState(null, '', projectUrl(projectId, nextTarget, initialTab))
     else if (!nextTarget) {
       heading.current?.focus()
       return
@@ -184,7 +201,7 @@ function Workbench() {
     setSelection(next)
   }
 
-  function clearTarget(replaceUrl = true) {
+  const clearTarget = useCallback((replaceUrl = true) => {
     if (replaceUrl && typeof window !== 'undefined') {
       const url = new URL(window.location.href)
       url.searchParams.delete('workflowRun')
@@ -197,7 +214,7 @@ function Workbench() {
       }
     }
     setSelection((current) => current.target ? { projectId: current.projectId } : current)
-  }
+  }, [])
 
   function followProjectLink(event: MouseEvent<HTMLAnchorElement>, projectId: string | null, nextTarget?: ProjectTarget) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
@@ -209,7 +226,12 @@ function Workbench() {
     list.refresh()
     setProjectLaunch(options ? { projectId: project.projectId, ...options } : undefined)
     if (options?.startMode === 'collaborate') setCopilotOpen(true)
-    if (selectedFromUrl().projectId === null) navigate(project.projectId)
+    if (selectedFromUrl().projectId === null) {
+      const openWorkflow = options?.startMode === 'start_workflow'
+        || (options?.startMode === 'save_only' && project.templateId === 'complex_network')
+      navigate(project.projectId, undefined, openWorkflow ? 'workflow'
+        : options?.startMode === 'collaborate' ? 'conversation' : undefined)
+    }
   }
 
   function toggleCopilot() {
@@ -221,27 +243,15 @@ function Workbench() {
   }
 
   function openSystem(section: SystemSection) {
-    const opening = systemSection !== section
-    setSystemSection(opening ? section : null)
-    if (!opening) return
-    window.setTimeout(() => {
-      const selector = section === 'model' ? '.model-connection'
-        : section === 'compute' ? '.compute-node'
-          : section === 'backup' ? '.workspace-backup' : '.workspace-components'
-      const el = document.querySelector<HTMLDetailsElement>(selector)
-      if (el) {
-        el.open = true
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      }
-    }, 40)
+    setSystemView((current) => current?.section === section ? null : { section })
   }
 
   function handleQuickNavigate(quick: AssistantQuickTarget) {
     if (quick === 'components') {
-      openSystem('components')
+      setSystemView({ section: 'components' })
       return
     }
-    setSystemSection(null)
+    setSystemView(null)
     setRequestedTab((prev) => ({ tab: quick, seq: (prev?.seq ?? 0) + 1 }))
   }
 
@@ -389,15 +399,17 @@ function Workbench() {
                   <h2>{t(locale, 'shell.systemTitle')}</h2>
                   <p className="home-subtitle">{t(locale, 'shell.systemSubtitle')}</p>
                 </div>
-                <button type="button" className="button outline" onClick={() => setSystemSection(null)}>
+                <button type="button" className="button outline" onClick={() => setSystemView(null)}>
                   {t(locale, 'shell.backToWorkspace')}
                 </button>
               </header>
-              <div className="system-sections">
-                <ModelConnection revision={modelRevision} onChanged={() => setModelRevision((value) => value + 1)} />
-                <ComputeNode />
-                <WorkspaceBackup />
-                <WorkspaceComponents />
+              <div className="system-sections" ref={systemRoot}>
+                <MountOnVisit active={systemSection !== null}>
+                  <ModelConnection revision={modelRevision} onChanged={() => setModelRevision((value) => value + 1)} />
+                  <ComputeNode />
+                  <WorkspaceBackup />
+                  <WorkspaceComponents />
+                </MountOnVisit>
               </div>
             </section>
 
@@ -436,13 +448,19 @@ function Workbench() {
               )}
 
               <div className="surface-card" hidden={createTab !== 'form'}>
-                <CreateProjectForm templateItems={templateItems} onCreated={handleCreated} />
+                <MountOnVisit active={creating && createTab === 'form'}>
+                  <CreateProjectForm templateItems={templateItems} onCreated={handleCreated} />
+                </MountOnVisit>
               </div>
               <div className="surface-card" hidden={createTab !== 'draft'}>
-                <ProjectDraftPanel templateItems={templateItems} onCreated={handleCreated} />
+                <MountOnVisit active={creating && createTab === 'draft'}>
+                  <ProjectDraftPanel templateItems={templateItems} onCreated={handleCreated} />
+                </MountOnVisit>
               </div>
               <div className="surface-card" hidden={createTab !== 'import'}>
-                <ProjectArchiveImport onImported={handleCreated} />
+                <MountOnVisit active={creating && createTab === 'import'}>
+                  <ProjectArchiveImport onImported={(project) => handleCreated(project, { startMode: 'save_only' })} />
+                </MountOnVisit>
               </div>
             </section>
 

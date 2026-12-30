@@ -8,6 +8,7 @@ const eventKindLabels: Record<string, string> = {
   'task.updated': '任务更新',
   'workflow.step': '工作流步骤',
   'workflow.checkpoint': '工作流检查点',
+  'workflow.hitl': '工作流协同档位',
   'review.updated': '评审/审稿',
   'script.updated': '受限脚本',
 }

@@ -64,7 +64,6 @@ export function WorkbenchAssistant({ projectId, language, onQuickNavigate }: {
   function jump(target: AssistantQuickTarget, fallbackSelector: string, openDetails = false) {
     if (onQuickNavigate) {
       onQuickNavigate(target)
-      window.setTimeout(() => scrollToSelector(fallbackSelector, openDetails), 60)
       return
     }
     scrollToSelector(fallbackSelector, openDetails)

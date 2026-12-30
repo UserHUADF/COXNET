@@ -1,34 +1,20 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import {
   ChatIcon, CloseIcon, DiagramIcon, LabIcon, ManuscriptIcon, MaterialsIcon,
   OverviewIcon, SettingsIcon, SparkleIcon, WorkflowIcon,
 } from './Icons'
-import { formatLocaleDate, t, templateLabel, useLocale } from './i18n'
-import { Conversation } from './Conversation'
+import { t, templateLabel, useLocale } from './i18n'
+import { lazyPanel } from './LazyPanel'
+import { TaskPanel } from './LazyTaskPanel'
+import { LoadingState, ProjectDate, RequestError } from './ProjectUI'
+import { usePanelFocus } from './usePanelFocus'
 import type { CreateProjectLaunchOptions } from './CreateProjectForm'
-import { DiagramPanel } from './DiagramPanel'
-import { EngineeringPreview } from './EngineeringPreview'
-import { LiteraturePanel } from './LiteraturePanel'
-import { isPDFEvidenceReference } from './ManuscriptPDFEvidence'
-import { MaterialPanel } from './MaterialPanel'
 import type { ReviewLink } from './notificationApi'
-import { ProjectAdministration } from './ProjectAdministration'
-import { ProjectArtifacts } from './ProjectArtifacts'
-import { ProjectEventsPanel } from './ProjectEventsPanel'
-import { ProjectMemorySummary } from './ProjectMemorySummary'
-import { ProjectTaskQueue } from './ProjectTaskQueue'
-import { QuestionnairePanel } from './QuestionnairePanel'
-import { RestrictedScriptPanel } from './RestrictedScriptPanel'
-import { ReviewNoticeDetail } from './ReviewNoticeDetail'
-import { SurveyPanel } from './SurveyPanel'
-import { TaskPanel } from './TaskPanel'
 import type { Task, TaskLink } from './tasks'
-import { WorkflowPanel } from './WorkflowPanel'
 import type { WorkflowRunLink } from './WorkflowRunHistory'
 import { bundleAddState } from './WorkspaceBundle'
 import type { BundleEntry, BundleSelection } from './WorkspaceBundle'
-import { WorkspacePanel } from './WorkspacePanel'
 import type { Material } from './materials'
 import { errorMessage, getProject, ProjectApiError } from './projects'
 import type { Project } from './projects'
@@ -39,6 +25,23 @@ import type { ManuscriptSelection, ManuscriptSelectionInput, TurnReference } fro
 import { workspaceBundleItemKey } from './workspace'
 import type { FileRecord } from './workspace'
 
+const Conversation = lazyPanel('panel.conversation', async () => (await import('./Conversation')).Conversation)
+const DiagramPanel = lazyPanel('panel.diagramWorkspace', async () => (await import('./DiagramPanel')).DiagramPanel)
+const EngineeringPreview = lazyPanel('tab.diagrams', async () => (await import('./EngineeringPreview')).EngineeringPreview)
+const LiteraturePanel = lazyPanel('panel.literature', async () => (await import('./LiteraturePanel')).LiteraturePanel)
+const MaterialPanel = lazyPanel('panel.materials', async () => (await import('./MaterialPanel')).MaterialPanel)
+const ProjectAdministration = lazyPanel('panel.administration', async () => (await import('./ProjectAdministration')).ProjectAdministration)
+const ProjectArtifacts = lazyPanel('panel.artifacts', async () => (await import('./ProjectArtifacts')).ProjectArtifacts)
+const ProjectEventsPanel = lazyPanel('tab.overview', async () => (await import('./ProjectEventsPanel')).ProjectEventsPanel)
+const ProjectMemorySummary = lazyPanel('panel.memorySummary', async () => (await import('./ProjectMemorySummary')).ProjectMemorySummary)
+const ProjectTaskQueue = lazyPanel('panel.backgroundTasks', async () => (await import('./ProjectTaskQueue')).ProjectTaskQueue)
+const QuestionnairePanel = lazyPanel('tab.compute', async () => (await import('./QuestionnairePanel')).QuestionnairePanel)
+const RestrictedScriptPanel = lazyPanel('panel.restrictedScripts', async () => (await import('./RestrictedScriptPanel')).RestrictedScriptPanel)
+const ReviewNoticeDetail = lazyPanel('notifications.openReview', async () => (await import('./ReviewNoticeDetail')).ReviewNoticeDetail)
+const SurveyPanel = lazyPanel('panel.survey', async () => (await import('./SurveyPanel')).SurveyPanel)
+const WorkflowPanel = lazyPanel('tab.workflow', async () => (await import('./WorkflowPanel')).WorkflowPanel)
+const ManuscriptPanel = lazyPanel('panel.textWorkspace', async () => (await import('./ManuscriptPanel')).ManuscriptPanel)
+
 export type ProjectDomainTab =
   | 'overview'
   | 'workflow'
@@ -48,30 +51,6 @@ export type ProjectDomainTab =
   | 'diagrams'
   | 'conversation'
   | 'settings'
-
-export function ProjectDate({ value, withTime = false }: { value: string; withTime?: boolean }) {
-  const locale = useLocale()
-  return <time dateTime={value}>{formatLocaleDate(locale, value, withTime ? 'short' : false)}</time>
-}
-
-export function LoadingState({ message }: { message: string }) {
-  return (
-    <div className="loading-state" role="status">
-      <p>{message}</p>
-      <div className="loading-lines" aria-hidden="true"><span /><span /></div>
-    </div>
-  )
-}
-
-export function RequestError({ message, onRetry }: { message: string; onRetry: () => void }) {
-  const locale = useLocale()
-  return (
-    <div className="request-error">
-      <p role="alert">{message}</p>
-      <button className="button outline" type="button" onClick={onRetry}>{t(locale, 'details.retry')}</button>
-    </div>
-  )
-}
 
 type DetailState = { kind: 'loading' } | { kind: 'ready'; project: Project } | { kind: 'error'; message: string }
 
@@ -98,20 +77,26 @@ const validDomainTabs = new Set<ProjectDomainTab>([
   'overview', 'workflow', 'manuscript', 'materials', 'compute', 'diagrams', 'conversation', 'settings',
 ])
 
-function tabFromHash(hash: string): ProjectDomainTab | undefined {
-  switch (hash.replace(/^#/, '')) {
-    case 'project-workspace':
-    case 'workspace-bundle':
-      return 'manuscript'
-    case 'project-workflow':
-      return 'workflow'
-    case 'project-diagrams':
-      return 'diagrams'
-    case 'conversation-title':
-      return 'conversation'
-    default:
-      return undefined
+const fragmentTabs: Record<string, ProjectDomainTab> = {
+  'project-workspace': 'manuscript',
+  'workspace-bundle': 'manuscript',
+  'project-workflow': 'workflow',
+  'project-diagrams': 'diagrams',
+  'conversation-title': 'conversation',
+}
+
+function fragmentId(hash: string) {
+  try {
+    return decodeURIComponent(hash.replace(/^#/, ''))
+  } catch {
+    return ''
   }
+}
+
+function tabFromHash(hash: string): ProjectDomainTab | undefined {
+  const id = fragmentId(hash)
+  if (id.startsWith('conversation-turn-')) return 'conversation'
+  return Object.hasOwn(fragmentTabs, id) ? fragmentTabs[id] : undefined
 }
 
 function tabFromLocation(): ProjectDomainTab | undefined {
@@ -121,24 +106,6 @@ function tabFromLocation(): ProjectDomainTab | undefined {
   const param = new URLSearchParams(window.location.search).get('tab')
   if (param && validDomainTabs.has(param as ProjectDomainTab)) return param as ProjectDomainTab
   return undefined
-}
-
-function focusFragmentTarget(hash: string) {
-  const id = hash.replace(/^#/, '')
-  if (!id) return
-  window.requestAnimationFrame(() => {
-    const target = document.getElementById(id)
-    if (!target) return
-    if (target instanceof HTMLDetailsElement) target.open = true
-    target.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    if (target instanceof HTMLDetailsElement) {
-      target.querySelector<HTMLElement>('summary')?.focus()
-    } else if (target.tabIndex >= 0 || target.matches('a,button,input,select,textarea')) {
-      target.focus()
-    } else {
-      target.querySelector<HTMLElement>('h2,h3,h4,summary,button,a,input')?.focus()
-    }
-  })
 }
 
 function initialDomainTab(
@@ -174,6 +141,10 @@ export function ProjectDetails({
   onDeleted?: (projectId: string) => void
 }) {
   const locale = useLocale()
+  const workspace = useRef<HTMLDivElement>(null)
+  const [fragment, setFragment] = useState(() => ({
+    hash: typeof window === 'undefined' ? '' : window.location.hash,
+  }))
   const [detail, setDetail] = useState<DetailState>({ kind: 'loading' })
   const [retry, setRetry] = useState(0)
   const [activeTab, setActiveTab] = useState<ProjectDomainTab>(() =>
@@ -209,7 +180,7 @@ export function ProjectDetails({
       url.hash = nextHash
       if (url.href !== beforeHref) window.history.pushState(null, '', url.href)
     }
-    if (options?.hash) focusFragmentTarget(options.hash)
+    setFragment({ hash: options?.hash ?? '' })
   }, [onClearTarget])
 
   useEffect(() => {
@@ -229,7 +200,9 @@ export function ProjectDetails({
   }, [workflowRunLink, taskLink, reviewLink])
 
   useEffect(() => {
-    if (requestedTab) selectTab(requestedTab.tab, { pushHistory: true })
+    if (!requestedTab) return
+    const hash = Object.keys(fragmentTabs).find((id) => fragmentTabs[id] === requestedTab.tab)
+    selectTab(requestedTab.tab, { hash })
   }, [requestedTab, selectTab])
 
   useEffect(() => {
@@ -237,7 +210,7 @@ export function ProjectDetails({
       const urlTab = tabFromLocation()
       if (urlTab) setActiveTab(urlTab)
       else setActiveTab('overview')
-      if (window.location.hash) focusFragmentTarget(window.location.hash)
+      setFragment({ hash: window.location.hash })
     }
     window.addEventListener('popstate', syncTabFromUrl)
     window.addEventListener('hashchange', syncTabFromUrl)
@@ -258,7 +231,7 @@ export function ProjectDetails({
     if (!mappedTab) return
     event.preventDefault()
     if (mappedTab === 'conversation' && copilotOpen) {
-      focusFragmentTarget(hash)
+      setFragment({ hash })
       return
     }
     selectTab(mappedTab, { pushHistory: true, hash })
@@ -392,6 +365,11 @@ export function ProjectDetails({
     })
   }, [detail.kind, resolvedTab])
 
+  const fragmentTab = tabFromHash(fragment.hash)
+  const canFocus = fragmentTab === resolvedTab || (fragmentTab === 'conversation' && copilotOpen)
+  const selector = detail.kind === 'ready' && canFocus ? `#${CSS.escape(fragmentId(fragment.hash))}` : undefined
+  usePanelFocus(workspace, selector, fragment)
+
   if (detail.kind === 'loading') {
     return (
       <div className="project-tab-body">
@@ -448,7 +426,7 @@ export function ProjectDetails({
   )
 
   return (
-    <div className="workspace-split" data-copilot-open={showDockedCopilot} onClick={handleFragmentNavigation}>
+    <div ref={workspace} className="workspace-split" data-copilot-open={showDockedCopilot} onClick={handleFragmentNavigation}>
       <div className="workspace-primary-col">
         {/* Project Context Banner & Horizontal Domain Tab Rail */}
         <header className="project-banner">
@@ -476,6 +454,8 @@ export function ProjectDetails({
                   type="button"
                   role="tab"
                   className="domain-tab"
+                  id={`project-tab-${tab.id}`}
+                  aria-controls={isTabMounted(tab.id) ? `project-panel-${tab.id}` : undefined}
                   aria-selected={effectiveTab === tab.id}
                   onClick={() => selectTab(tab.id, { pushHistory: true })}
                 >
@@ -492,7 +472,7 @@ export function ProjectDetails({
         <div className="project-tab-body">
           {/* 1. Overview & Memory */}
           {isTabMounted('overview') && (
-            <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'overview'}>
+            <div className="project-tab-panel" role="tabpanel" id="project-panel-overview" aria-labelledby="project-tab-overview" hidden={effectiveTab !== 'overview'}>
               <dl className="project-properties">
                 {project.displayName && project.displayName !== project.title && (
                   <div><dt>{t(locale, 'details.researchTitle')}</dt><dd dir="auto">{project.title}</dd></div>
@@ -530,7 +510,7 @@ export function ProjectDetails({
 
           {/* 2. Automated Workflow */}
           {hasWorkflow && isTabMounted('workflow') && (
-            <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'workflow'}>
+            <div className="project-tab-panel" role="tabpanel" id="project-panel-workflow" aria-labelledby="project-tab-workflow" hidden={effectiveTab !== 'workflow'}>
               <WorkflowPanel
                 projectId={project.projectId}
                 templateId={templateId}
@@ -549,15 +529,15 @@ export function ProjectDetails({
 
           {/* 3. Manuscripts & Typesetting */}
           {isTabMounted('manuscript') && (
-            <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'manuscript'}>
-              <WorkspacePanel
+            <div className="project-tab-panel" role="tabpanel" id="project-panel-manuscript" aria-labelledby="project-tab-manuscript" hidden={effectiveTab !== 'manuscript'}>
+              <ManuscriptPanel
                 projectId={project.projectId}
                 publishedPaths={publishedPaths}
                 onFileDeleted={(deletedPath) => setPublishedPaths((paths) => paths.filter((item) => item !== deletedPath))}
                 manuscriptIntake={project.templateId === 'automatic_review'}
                 manuscriptSelections={manuscriptSelections}
                 onManuscriptSelection={addManuscriptSelection}
-                pdfReferences={references.filter(isPDFEvidenceReference)}
+                references={references}
                 bundleSelection={bundleSelection}
               />
             </div>
@@ -565,7 +545,7 @@ export function ProjectDetails({
 
           {/* 4. Materials & Literature */}
           {isTabMounted('materials') && (
-            <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'materials'}>
+            <div className="project-tab-panel" role="tabpanel" id="project-panel-materials" aria-labelledby="project-tab-materials" hidden={effectiveTab !== 'materials'}>
               <MaterialPanel
                 key={project.projectId}
                 projectId={project.projectId}
@@ -582,7 +562,7 @@ export function ProjectDetails({
 
           {/* 5. Lab, Compute & Survey */}
           {isTabMounted('compute') && (
-            <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'compute'}>
+            <div className="project-tab-panel" role="tabpanel" id="project-panel-compute" aria-labelledby="project-tab-compute" hidden={effectiveTab !== 'compute'}>
               <TaskPanel projectId={project.projectId} taskLink={taskLink} sync={taskSync} onReportSaved={addWorkspacePath} />
               <RestrictedScriptPanel projectId={project.projectId} onArtifactPublished={addWorkspacePath} />
               {project.templateId === 'interactive_survey' && (
@@ -594,7 +574,7 @@ export function ProjectDetails({
 
           {/* 6. Diagrams & Output Artifacts */}
           {isTabMounted('diagrams') && (
-            <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'diagrams'}>
+            <div className="project-tab-panel" role="tabpanel" id="project-panel-diagrams" aria-labelledby="project-tab-diagrams" hidden={effectiveTab !== 'diagrams'}>
               <DiagramPanel projectId={project.projectId} />
               <ProjectArtifacts projectId={project.projectId} bundleSelection={bundleSelection} />
               {project.templateId === 'engineering_project' && (
@@ -609,14 +589,14 @@ export function ProjectDetails({
 
           {/* 7. Full-Width Conversation Tab (mounted when not docked in right copilot pane) */}
           {(isTabMounted('conversation') || showDockedCopilot) && (
-            <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'conversation'}>
+            <div className="project-tab-panel" role="tabpanel" id="project-panel-conversation" aria-labelledby="project-tab-conversation" hidden={effectiveTab !== 'conversation'}>
               {!showDockedCopilot && conversationElement}
             </div>
           )}
 
           {/* 8. Project Administration & Settings */}
           {isTabMounted('settings') && (
-            <div className="project-tab-panel" role="tabpanel" hidden={effectiveTab !== 'settings'}>
+            <div className="project-tab-panel" role="tabpanel" id="project-panel-settings" aria-labelledby="project-tab-settings" hidden={effectiveTab !== 'settings'}>
               <ProjectAdministration
                 project={project}
                 onUpdated={(updated) => {

@@ -642,6 +642,7 @@ export function workflowStepTitle(locale: WorkbenchLanguage, title: string): str
 }
 
 const enStepPhrasePairs: ReadonlyArray<readonly [string, string]> = [
+  ['旧版保存的步骤顺序无法满足当前步骤的前置条件。请下载已有成果，取消本轮后按新顺序启动。', 'The saved step order predates a required dependency. Download existing artifacts, cancel this run and start again with the updated order.'],
   ['稿件引用了本轮来源清单之外的文献键。', "The output cited citation keys outside this run's verified source list."],
   ['阶段内容引用了本轮来源清单之外的文献键。', "The stage output cited citation keys outside this run's verified source list."],
   ['入围报告含有本轮来源清单之外的文献键。', "The shortlist report contains citation keys outside this run's verified source list."],

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { TaskPanel } from './TaskPanel'
+import { TaskPanel } from './LazyTaskPanel'
 import type { TaskPanelSync } from './TaskPanel'
 
 export function ConversationTasks({ projectId, turnId, text, proposedTaskId, sync }: {
