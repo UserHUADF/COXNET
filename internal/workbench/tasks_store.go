@@ -426,19 +426,39 @@ func nextTaskStatus(task Task, req taskRequest, modelConfigured bool) (string, e
 
 // Skip unavailable roles while retaining FIFO order among runnable tasks.
 func nextRunnableOrdinal(ctx context.Context, tx *sql.Tx, projectID string, modelConfigured bool, roles map[executor.Role]ExecutorRoleBinding) (int64, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT ordinal, kind, COALESCE(review_version_id, ''), automatic_review, finding_recheck, selection_edit
-		FROM tasks WHERE project_id = ? AND status = 'QUEUED' ORDER BY queued_seq, ordinal`, projectID)
+	if modelConfigured {
+		var ordinal int64
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT ordinal FROM tasks
+			WHERE project_id = ? AND status = 'QUEUED' ORDER BY queued_seq, ordinal LIMIT 1), 0)`, projectID).Scan(&ordinal)
+		return ordinal, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT t.ordinal, t.kind, COALESCE(t.review_version_id, ''), t.automatic_review, t.finding_recheck,
+		t.selection_edit, COALESCE(w.workflow_key, ''), COALESCE(w.options_json, ''), COALESCE(t.workflow_step,-1), COALESCE(w.range_end,-1)
+		FROM tasks t LEFT JOIN workflow_runs w ON w.project_id = t.project_id AND w.run_id = t.workflow_run_id
+		WHERE t.project_id = ? AND t.status = 'QUEUED' ORDER BY t.queued_seq, t.ordinal`, projectID)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var t Task
-		if err := rows.Scan(&t.ordinal, &t.Kind, &t.reviewVersionID, &t.automaticReview, &t.findingRecheck, &t.selectionEdit); err != nil {
+		var key, options string
+		var end int
+		if err := rows.Scan(&t.ordinal, &t.Kind, &t.reviewVersionID, &t.automaticReview, &t.findingRecheck, &t.selectionEdit,
+			&key, &options, &t.workflowStep, &end); err != nil {
 			return 0, err
 		}
-		if modelConfigured || t.Kind == manuscriptCheckTask || t.Kind == experimentComparisonTask || roles[inferTaskExecutorRole(t)].Configured {
+		if t.Kind == manuscriptCheckTask || t.Kind == experimentComparisonTask || roles[inferTaskExecutorRole(t)].Configured {
 			return t.ordinal, nil
+		}
+		if key != "" {
+			cfg, err := parseWorkflowRunConfig(options)
+			if err != nil {
+				return 0, err
+			}
+			if localWorkflowRange(cfg.stages(key), t.workflowStep, end, cfg.SkippedSteps) {
+				return t.ordinal, nil
+			}
 		}
 	}
 	return 0, rows.Err()
@@ -487,9 +507,18 @@ func (s *Store) claimQueuedTask(ctx context.Context, projectID string, modelConf
 		}
 	}
 	if task.workflowRunID != "" {
-		if _, err := tx.ExecContext(ctx, `UPDATE workflow_runs SET status = 'RUNNING', revision = revision + 1
-			WHERE run_id = ?`, task.workflowRunID); err != nil {
+		var key string
+		err := tx.QueryRowContext(ctx, `UPDATE workflow_runs SET status = 'RUNNING', revision = revision + 1
+			WHERE project_id = ? AND run_id = ? AND step_no = ? AND status = 'QUEUED' RETURNING workflow_key`,
+			projectID, task.workflowRunID, task.workflowStep).Scan(&key)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Task{}, errTaskRevision
+		}
+		if err != nil {
 			return Task{}, err
+		}
+		if task.workflowStep < 0 || task.workflowStep >= len(workflowStages[key]) {
+			return Task{}, errors.New("stored workflow task step is invalid")
 		}
 	}
 	return task, tx.Commit()
@@ -531,6 +560,16 @@ func (s *Store) finishTask(ctx context.Context, projectID string, task Task, sta
 		}
 	}
 	if task.workflowRunID != "" {
+		// Persist the result of bounded archive inspection in the same commit
+		// as the sources step. Only this derived flag augments the frozen inputs.
+		if status == taskSucceeded && result.programFromSources {
+			if _, err := tx.ExecContext(ctx, `UPDATE workflow_runs
+				SET options_json = json_set(options_json, '$.programFromSources', json('true'))
+				WHERE project_id = ? AND run_id = ? AND workflow_key = ?`,
+				projectID, task.workflowRunID, softwareRegistrationWorkflow); err != nil {
+				return err
+			}
+		}
 		workflowStatus := status
 		if status == taskInterrupted && result.modelBudgetBlocked {
 			workflowStatus = workflowPaused
@@ -559,10 +598,10 @@ func (s *Store) finishTask(ctx context.Context, projectID string, task Task, sta
 	case task.reviewVersionID != "":
 		if err := appendProjectEvent(ctx, tx, projectID, projectEventReviewUpdated, task.TaskID,
 			fmt.Sprintf("模拟评审状态更新为 %s", status), map[string]any{
-				"reviewId":  task.TaskID,
+				"reviewId":   task.TaskID,
 				"reviewType": "manuscript_review",
-				"versionId": task.reviewVersionID,
-				"status":    status,
+				"versionId":  task.reviewVersionID,
+				"status":     status,
 			}); err != nil {
 			return err
 		}

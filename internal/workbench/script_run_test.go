@@ -610,6 +610,14 @@ func waitForPIDExit(t *testing.T, pid int, timeout time.Duration) {
 	t.Fatalf("child process PID %d survived after parent termination", pid)
 }
 
+// Temporary directory junctions do not require Windows developer mode.
+func testDirectoryLink(target, link string) error {
+	if runtime.GOOS == "windows" {
+		return exec.Command("cmd", "/D", "/C", "mklink", "/J", link, target).Run()
+	}
+	return os.Symlink(target, link)
+}
+
 func TestScriptRunSandboxBoundaryAndSymlinkEscape(t *testing.T) {
 	ctx := t.Context()
 	store, err := Open(t.TempDir())
@@ -625,13 +633,7 @@ func TestScriptRunSandboxBoundaryAndSymlinkEscape(t *testing.T) {
 	}
 	sandboxDir := t.TempDir()
 	outputDir := filepath.Join(sandboxDir, "outputs")
-	var linkErr error
-	if runtime.GOOS == "windows" {
-		linkErr = exec.Command("cmd", "/C", "mklink", "/J", outputDir, outsideDir).Run()
-	} else {
-		linkErr = os.Symlink(outsideDir, outputDir)
-	}
-	if linkErr != nil {
+	if linkErr := testDirectoryLink(outsideDir, outputDir); linkErr != nil {
 		t.Fatalf("create directory link for escape test: %v", linkErr)
 	}
 	if _, err := store.collectScriptArtifacts("run-escape-dir", sandboxDir, outputDir); err == nil {

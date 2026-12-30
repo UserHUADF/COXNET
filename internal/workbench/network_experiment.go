@@ -1,13 +1,14 @@
 package workbench
 
 import (
-	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"research-agent/internal/netsci"
 )
 
 // Both the interactive experiment and the workflow use the same measured series.
@@ -17,35 +18,21 @@ type networkExperiment struct {
 	SHA256    string
 	Directed  bool
 	Options   networkOptions
-	Profile   networkProfile
-	Removal   []networkRemovalPoint
-	Null      networkNullResult
+	netsci.Result
 }
 
-func (t networkTable) provenance(p networkProfile) string {
-	k := networkBudget(t.NetworkOptions.EdgeBudget, p.Edges)
+func (t networkTable) provenance(p netsci.Profile) string {
+	k := t.NetworkOptions.Budget(p.Edges)
 	return fmt.Sprintf("输入文件 %q · 版本 %s · SHA-256 %s\n\n删边预算 K = %d，按全时段聚合后的唯一边计费，每条边成本为 1。零模型检验针对无向简单投影的全局传递性。\n\n",
 		t.NetworkPath, t.NetworkVersionID, t.NetworkSHA256, k)
 }
 
-func computeNetworkExperiment(ctx context.Context, table networkTable, p networkProfile) (networkExperiment, string, error) {
-	o := table.NetworkOptions
-	r := networkExperiment{VersionID: table.NetworkVersionID, SHA256: table.NetworkSHA256, Directed: table.NetworkDirected, Options: o, Profile: p}
-	report := "# 网络鲁棒性基线与删边实验\n\n" + table.provenance(p) + p.baseline
-	if !p.BaselineEligible {
-		r.Null.Reason = "图规模超限，未执行删边和零模型检验。"
-		return r, report + "\n\n" + r.Null.Reason, nil
+func (t networkTable) experiment(result netsci.Result) (networkExperiment, string) {
+	r := networkExperiment{
+		VersionID: t.NetworkVersionID, SHA256: t.NetworkSHA256, Directed: t.NetworkDirected,
+		Options: t.NetworkOptions, Result: result,
 	}
-	points, interventions, err := runEdgeIntervention(ctx, p.names, p.edges, r.Directed, o.WeightColumn > 0, o.EdgeBudget)
-	if err != nil {
-		return networkExperiment{}, "", err
-	}
-	null, comparison, err := runNetworkNull(ctx, p.names, p.edges)
-	if err != nil {
-		return networkExperiment{}, "", err
-	}
-	r.Removal, r.Null = points, null
-	return r, report + "\n\n" + interventions + "\n\n" + comparison, nil
+	return r, "# 网络鲁棒性基线与删边实验\n\n" + t.provenance(result.Profile) + result.Report
 }
 
 // This explicit local action needs neither a model nor a workflow queue slot.
@@ -59,19 +46,15 @@ func (api workflows) networkExperiment(w http.ResponseWriter, req *http.Request)
 		return
 	}
 	ctx := req.Context()
-	file, profile, err := api.store.validateNetworkFile(ctx, req.PathValue("id"), input.VersionID, input.Directed, input.Options, true)
+	file, analysis, err := api.store.validateNetworkFile(ctx, req.PathValue("id"), input.VersionID, input.Directed, input.Options, true)
 	if err != nil {
 		writeWorkflowError(w, "read network experiment input", err)
 		return
 	}
 	table := networkTable{NetworkVersionID: file.VersionID, NetworkPath: file.Path, NetworkSHA256: file.SHA256, NetworkDirected: input.Directed, NetworkOptions: input.Options}
-	result, report, err := computeNetworkExperiment(ctx, table, profile)
-	if err != nil {
-		writeWorkflowError(w, "run network experiment", err)
-		return
-	}
+	result, report := table.experiment(analysis)
 	writeJSON(w, http.StatusOK, map[string]string{
-		"markdown": report + "\n\n" + profile.card,
+		"markdown": report + "\n\n" + analysis.Card,
 		"svg":      result.svg(), "csv": result.csv(),
 	})
 }
@@ -125,10 +108,10 @@ func (r networkExperiment) csv() string {
 	summary("weight_column", r.Options.WeightColumn)
 	summary("time_column", r.Options.TimeColumn)
 	if r.Options.TimeColumn > 0 {
-		summary("requested_bins", r.Options.bins())
+		summary("requested_bins", r.Options.Bins())
 		summary("actual_bins", len(p.Snapshots))
 	}
-	summary("edge_budget", networkBudget(r.Options.EdgeBudget, p.Edges))
+	summary("edge_budget", r.Options.Budget(p.Edges))
 	summary("data_rows", p.Rows)
 	summary("missing_endpoints", p.Invalid)
 	summary("self_loops", p.Loops)

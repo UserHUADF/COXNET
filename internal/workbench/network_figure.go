@@ -5,6 +5,8 @@ import (
 	"html"
 	"math"
 	"strings"
+
+	"research-agent/internal/netsci"
 )
 
 // Draw from the stored measurements so downloads never re-read a newer edge list.
@@ -65,7 +67,7 @@ func (r networkExperiment) svg() string {
 			}
 		}
 		text(474, top+height+48, 16, "middle", muted, "Edges removed")
-		curve := func(offset int, color, label, dash string, value func(networkRemovalPoint) float64) {
+		curve := func(offset int, color, label, dash string, value func(netsci.RemovalPoint) float64) {
 			draw(`<path d="M%d %dh33" fill="none" stroke="%s" stroke-width="3" stroke-dasharray="%s"/>`, offset, y+48, color, dash)
 			text(offset+44, y+53, 16, "start", color, label)
 			var points strings.Builder
@@ -74,11 +76,11 @@ func (r networkExperiment) svg() string {
 			}
 			draw(`<polyline fill="none" stroke="%s" stroke-width="3" stroke-dasharray="%s" points="%s"/>`, color, dash, points.String())
 		}
-		curve(left, teal, "Degree product", "none", func(v networkRemovalPoint) float64 { return v.Degree })
+		curve(left, teal, "Degree product", "none", func(v netsci.RemovalPoint) float64 { return v.Degree })
 		if r.Options.WeightColumn > 0 {
-			curve(317, orange, "Edge weight", "9 5", func(v networkRemovalPoint) float64 { return v.Weight })
+			curve(317, orange, "Edge weight", "9 5", func(v netsci.RemovalPoint) float64 { return v.Weight })
 		}
-		curve(520, navy, "Random mean ± SD (100 trials)", "3 4", func(v networkRemovalPoint) float64 { return v.Random })
+		curve(520, navy, "Random mean ± SD (100 trials)", "3 4", func(v netsci.RemovalPoint) float64 { return v.Random })
 		y += 292
 	}
 	if len(n.Samples) == 0 {

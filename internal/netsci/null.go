@@ -1,4 +1,4 @@
-package workbench
+package netsci
 
 import (
 	"context"
@@ -16,7 +16,7 @@ func undirectedPair(u, v int) [2]int {
 
 // Use a fixed number of proposals, counting rejections as self-transitions.
 // Stopping at a fixed number of accepted swaps would favor easily rewired graphs.
-func rewireNetwork(ctx context.Context, edges [][2]int, links map[[2]int]bool, rng *rand.Rand, proposals int) (int, error) {
+func rewire(ctx context.Context, edges [][2]int, links map[[2]int]bool, rng *rand.Rand, proposals int) (int, error) {
 	swaps := 0
 	for step := range proposals {
 		if step%4096 == 0 && ctx.Err() != nil {
@@ -44,25 +44,25 @@ func rewireNetwork(ctx context.Context, edges [][2]int, links map[[2]int]bool, r
 	return swaps, nil
 }
 
-func runNetworkNull(ctx context.Context, names []string, edges []networkEdge) (networkNullResult, string, error) {
+func runNullModel(ctx context.Context, names []string, edges []edge) (NullResult, string, error) {
 	if err := ctx.Err(); err != nil {
-		return networkNullResult{}, "", err
+		return NullResult{}, "", err
 	}
 	const seed, runs = 2027, 100
-	var result networkNullResult
+	var result NullResult
 	var report strings.Builder
 	report.WriteString("## 全局传递性与度保持零模型\n\n静态无向简单投影，去自环、合并反向弧与重边，忽略权重和时间。")
-	skip := func(reason string) (networkNullResult, string, error) {
+	skip := func(reason string) (NullResult, string, error) {
 		result.Reason = reason
 		return result, report.String() + reason + "本轮不报告 z 或 p 值。\n", ctx.Err()
 	}
-	if len(names) > 20_000 || len(edges) > 100_000 {
+	if !baselineEligible(len(names), len(edges)) {
 		return skip("超过 2 万个节点或 10 万条有效边，已跳过零模型。")
 	}
 	var original [][2]int
 	links := make(map[[2]int]bool, len(edges))
 	degrees := make([]int, len(names))
-	for _, e := range orderedNetworkEdges(names, edges, false) {
+	for _, e := range orderedEdges(names, edges, false) {
 		key := [2]int{e.U, e.V}
 		if e.U == e.V || links[key] {
 			continue
@@ -121,9 +121,9 @@ func runNetworkNull(ctx context.Context, names []string, edges []networkEdge) (n
 	var m2 float64
 	for i := range samples {
 		pairs, present := slices.Clone(original), maps.Clone(links)
-		swaps, err := rewireNetwork(ctx, pairs, present, rng, proposals)
+		swaps, err := rewire(ctx, pairs, present, rng, proposals)
 		if err != nil {
-			return networkNullResult{}, "", err
+			return NullResult{}, "", err
 		}
 		result.Swaps += swaps
 		if swaps < 10*m {

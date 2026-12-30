@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,13 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
-
-	"research-agent/internal/executor"
 )
 
 const (
+	projectEventWorkflowHITL = "workflow.hitl"
+
 	HITLModeCoPilot    = "co-pilot"     // 默认推荐：常规步连跑，三道硬检查点必停待拍板
 	HITLModeGateAuto   = "gate-auto"    // 夜间托管：中间检查点自动过门禁推进，四条件 SmartPause 智能熔断
 	HITLModeStepByStep = "step-by-step" // 精雕模式：每一步落库后均暂停待研究者审阅
@@ -54,14 +52,51 @@ func (s *Store) projectHITLFilePath(projectID string) string {
 }
 
 func (s *Store) GetProjectHITLState(ctx context.Context, projectID string) (ProjectHITLState, error) {
-	projectID = strings.TrimSpace(projectID)
-	if _, err := s.getProject(ctx, projectID); err != nil {
-		return ProjectHITLState{}, err
-	}
-	return s.readProjectHITLStateDisk(projectID), nil
+	return s.projectHITLState(ctx, s.db, strings.TrimSpace(projectID))
 }
 
-func (s *Store) readProjectHITLStateDisk(projectID string) ProjectHITLState {
+// A mode confirmation and an automatic pause are ordered by the same project
+// event sequence. The checkpoint containing the pause is committed with the
+// run itself. Older checkpoints had no hitlMode and may already have been
+// acknowledged in the legacy JSON file, so they must not re-arm a pause.
+func (s *Store) projectHITLState(ctx context.Context, q workspaceQuery, projectID string) (ProjectHITLState, error) {
+	var state ProjectHITLState
+	var kind, summary, payload string
+	err := q.QueryRowContext(ctx, `SELECT p.project_id, COALESCE(e.kind, ''), COALESCE(e.summary, ''),
+		COALESCE(e.payload_json, ''), COALESCE(e.created_at, '')
+		FROM projects p LEFT JOIN project_events e ON e.seq = (
+			SELECT seq FROM project_events
+			WHERE project_id = p.project_id AND (kind = ? OR (kind = ? AND
+				CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.hitlMode') END IS NOT NULL))
+			ORDER BY seq DESC LIMIT 1)
+		WHERE p.project_id = ?`, projectEventWorkflowHITL, projectEventWorkflowCheckpoint, projectID).
+		Scan(&state.ProjectID, &kind, &summary, &payload, &state.UpdatedAt)
+	if err != nil {
+		return ProjectHITLState{}, err
+	}
+	if kind == "" {
+		return s.legacyProjectHITLState(projectID), nil
+	}
+	var event struct {
+		Mode   string `json:"hitlMode"`
+		Reason string `json:"smartPauseReason"`
+	}
+	if json.Unmarshal([]byte(payload), &event) != nil || !ValidHITLMode(event.Mode) {
+		return ProjectHITLState{}, errors.New("invalid workflow mode event")
+	}
+	state.Mode = event.Mode
+	if kind == projectEventWorkflowCheckpoint {
+		if event.Mode != HITLModeGateAuto || event.Reason == "" {
+			return ProjectHITLState{}, errors.New("invalid workflow pause event")
+		}
+		state.SmartPaused = true
+		state.SmartPauseReason = event.Reason
+		state.SmartPauseMessage = summary
+	}
+	return state, nil
+}
+
+func (s *Store) legacyProjectHITLState(projectID string) ProjectHITLState {
 	def := ProjectHITLState{
 		ProjectID: projectID,
 		Mode:      HITLModeCoPilot,
@@ -78,50 +113,25 @@ func (s *Store) readProjectHITLStateDisk(projectID string) ProjectHITLState {
 	return st
 }
 
+var errHITLMode = errors.New("不支持的协同档位（可选 co-pilot、gate-auto 或 step-by-step）")
+
 func (s *Store) SaveProjectHITLMode(ctx context.Context, projectID, mode string) (ProjectHITLState, error) {
 	projectID = strings.TrimSpace(projectID)
 	mode = strings.TrimSpace(mode)
 	if !ValidHITLMode(mode) {
-		return ProjectHITLState{}, errors.New("不支持的协同档位（可选 co-pilot、gate-auto 或 step-by-step）")
+		return ProjectHITLState{}, errHITLMode
 	}
-	if _, err := s.getProject(ctx, projectID); err != nil {
-		return ProjectHITLState{}, err
-	}
-	st := s.readProjectHITLStateDisk(projectID)
-	st.Mode = mode
 	// Switching or re-confirming HITL mode clears any prior SmartPause latch.
-	st.SmartPaused = false
-	st.SmartPauseReason = ""
-	st.SmartPauseMessage = ""
-	st.UpdatedAt = time.Now().UTC().Format(createdAtLayout)
-	if err := s.writeProjectHITLStateDisk(st); err != nil {
+	st := ProjectHITLState{ProjectID: projectID, Mode: mode}
+	err := s.db.QueryRowContext(ctx, `INSERT INTO project_events
+		(project_id, kind, entity_id, summary, payload_json, created_at)
+		SELECT project_id, ?, project_id, ?, json_object('hitlMode', ?), ? FROM projects
+		WHERE project_id = ? RETURNING created_at`, projectEventWorkflowHITL, "已确认工作流协同档位 "+mode,
+		mode, time.Now().UTC().Format(createdAtLayout), projectID).Scan(&st.UpdatedAt)
+	if err != nil {
 		return ProjectHITLState{}, err
 	}
 	return st, nil
-}
-
-func (s *Store) recordSmartPauseTrip(projectID, reason, message string) {
-	if strings.TrimSpace(projectID) == "" || strings.TrimSpace(reason) == "" {
-		return
-	}
-	st := s.readProjectHITLStateDisk(projectID)
-	st.SmartPaused = true
-	st.SmartPauseReason = reason
-	st.SmartPauseMessage = message
-	st.UpdatedAt = time.Now().UTC().Format(createdAtLayout)
-	_ = s.writeProjectHITLStateDisk(st)
-}
-
-func (s *Store) writeProjectHITLStateDisk(st ProjectHITLState) error {
-	dst := s.projectHITLFilePath(st.ProjectID)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(dst, append(raw, '\n'), 0o600)
 }
 
 // EvaluateSmartPause checks the 4 circuit-breaker conditions in `gate-auto` overnight mode (§5.6 #3):
@@ -171,315 +181,6 @@ func (s *Store) EvaluateSmartPause(ctx context.Context, q interface {
 	return false, "", ""
 }
 
-// TraceEntry is a single normalized CLI/HTTP execution event persisted and streamed via `/tasks/{taskId}/trace`.
-type TraceEntry struct {
-	Seq     int                `json:"seq"`
-	TaskID  string             `json:"taskId"`
-	Engine  string             `json:"engine,omitempty"`
-	Role    string             `json:"role,omitempty"`
-	Event   executor.ExecEvent `json:"event"`
-}
-
-type activeTraceStream struct {
-	mu          sync.Mutex
-	active      bool
-	engine      string
-	role        string
-	seq         int
-	events      []TraceEntry
-	subscribers map[chan TraceEntry]struct{}
-	doneCh      chan struct{}
-}
-
-type executorTraceHub struct {
-	mu      sync.Mutex
-	streams map[string]*activeTraceStream // key: projectID + "/" + taskID
-}
-
-func traceStreamKey(projectID, taskID string) string {
-	return strings.TrimSpace(projectID) + "/" + strings.TrimSpace(taskID)
-}
-
-func (s *Store) traceLogFilePath(projectID, taskID string) string {
-	dataRoot := filepath.Dir(s.objectsDir)
-	safeProj := sanitizePathToken(projectID)
-	safeTask := sanitizePathToken(taskID)
-	return filepath.Join(dataRoot, "traces", safeProj, safeTask+".jsonl")
-}
-
-func sanitizePathToken(raw string) string {
-	var b strings.Builder
-	for _, r := range strings.TrimSpace(raw) {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	if b.Len() == 0 {
-		return "unknown"
-	}
-	return b.String()
-}
-
-func (s *Store) BeginTaskTrace(projectID, taskID, engine, role string) {
-	if s == nil || taskID == "" {
-		return
-	}
-	key := traceStreamKey(projectID, taskID)
-	s.traceHub.mu.Lock()
-	if s.traceHub.streams == nil {
-		s.traceHub.streams = make(map[string]*activeTraceStream)
-	}
-	if st := s.traceHub.streams[key]; st != nil {
-		s.traceHub.mu.Unlock()
-		// A review and its revisions share the task stream but may use different engines.
-		st.mu.Lock()
-		st.engine, st.role = engine, role
-		st.mu.Unlock()
-		return
-	}
-	st := &activeTraceStream{
-		active:      true,
-		engine:      engine,
-		role:        role,
-		subscribers: make(map[chan TraceEntry]struct{}),
-		doneCh:      make(chan struct{}),
-	}
-	st.mu.Lock()
-	s.traceHub.streams[key] = st
-	s.traceHub.mu.Unlock()
-
-	logPath := s.traceLogFilePath(projectID, taskID)
-	_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
-	_ = os.Remove(logPath)
-	st.mu.Unlock()
-}
-
-func (s *Store) AppendTaskTrace(projectID, taskID string, ev executor.ExecEvent) {
-	if s == nil || taskID == "" {
-		return
-	}
-	if ev.Timestamp.IsZero() {
-		ev.Timestamp = time.Now().UTC()
-	}
-	key := traceStreamKey(projectID, taskID)
-	s.traceHub.mu.Lock()
-	st := s.traceHub.streams[key]
-	s.traceHub.mu.Unlock()
-
-	if st == nil {
-		return
-	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if !st.active {
-		return
-	}
-	st.seq++
-	entry := TraceEntry{
-		Seq:    st.seq,
-		TaskID: taskID,
-		Engine: st.engine,
-		Role:   st.role,
-		Event:  ev,
-	}
-	if len(st.events) == 500 {
-		st.events = st.events[1:]
-	}
-	st.events = append(st.events, entry)
-	for ch := range st.subscribers {
-		select {
-		case ch <- entry:
-		default:
-		}
-	}
-
-	if raw, err := json.Marshal(entry); err == nil {
-		logPath := s.traceLogFilePath(projectID, taskID)
-		_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
-		if f, openErr := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); openErr == nil {
-			_, _ = f.Write(append(raw, '\n'))
-			_ = f.Close()
-		}
-	}
-}
-
-func (s *Store) EndTaskTrace(projectID, taskID string) {
-	if s == nil || taskID == "" {
-		return
-	}
-	key := traceStreamKey(projectID, taskID)
-	s.traceHub.mu.Lock()
-	defer s.traceHub.mu.Unlock()
-	st := s.traceHub.streams[key]
-	if st == nil {
-		return
-	}
-	st.mu.Lock()
-	st.active = false
-	close(st.doneCh)
-	delete(s.traceHub.streams, key)
-	st.mu.Unlock()
-}
-
-func (s *Store) ReadTaskTraceSnapshot(projectID, taskID string) (active bool, entries []TraceEntry) {
-	key := traceStreamKey(projectID, taskID)
-	s.traceHub.mu.Lock()
-	st := s.traceHub.streams[key]
-	s.traceHub.mu.Unlock()
-
-	if st != nil {
-		st.mu.Lock()
-		copied := make([]TraceEntry, len(st.events))
-		copy(copied, st.events)
-		isAct := st.active
-		st.mu.Unlock()
-		if len(copied) > 0 || isAct {
-			return isAct, copied
-		}
-	}
-
-	// Fallback to persisted JSONL file on disk across server restarts.
-	f, err := os.Open(s.traceLogFilePath(projectID, taskID))
-	if err != nil {
-		return false, []TraceEntry{}
-	}
-	defer f.Close()
-
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 16<<10), 1<<20)
-	out := make([]TraceEntry, 0, 32)
-	for scanner.Scan() {
-		var item TraceEntry
-		if json.Unmarshal(scanner.Bytes(), &item) == nil {
-			out = append(out, item)
-		}
-	}
-	return false, out
-}
-
-func (s *Store) handleGetTaskTrace(w http.ResponseWriter, r *http.Request) {
-	projectID := strings.TrimSpace(r.PathValue("id"))
-	taskID := strings.TrimSpace(r.PathValue("taskId"))
-	if _, err := s.getProject(r.Context(), projectID); errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "NOT_FOUND", "项目不存在。")
-		return
-	} else if err != nil {
-		writeStoreError(w, "load project for trace", err)
-		return
-	}
-
-	wantsSSE := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") ||
-		r.URL.Query().Get("stream") == "1"
-
-	if !wantsSSE {
-		active, items := s.ReadTaskTraceSnapshot(projectID, taskID)
-		writeJSON(w, http.StatusOK, struct {
-			ProjectID string       `json:"projectId"`
-			TaskID    string       `json:"taskId"`
-			Active    bool         `json:"active"`
-			Events    []TraceEntry `json:"events"`
-		}{
-			ProjectID: projectID,
-			TaskID:    taskID,
-			Active:    active,
-			Events:    items,
-		})
-		return
-	}
-
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, "STREAM_UNSUPPORTED", "当前连接不支持 SSE 推流。")
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-
-	key := traceStreamKey(projectID, taskID)
-	s.traceHub.mu.Lock()
-	st := s.traceHub.streams[key]
-	s.traceHub.mu.Unlock()
-
-	if st == nil {
-		_, historical := s.ReadTaskTraceSnapshot(projectID, taskID)
-		for _, item := range historical {
-			raw, _ := json.Marshal(item)
-			_, _ = fmt.Fprintf(w, "event: trace\ndata: %s\n\n", raw)
-		}
-		_, _ = fmt.Fprint(w, "event: done\ndata: {\"active\":false}\n\n")
-		flusher.Flush()
-		return
-	}
-
-	subCh := make(chan TraceEntry, 64)
-	st.mu.Lock()
-	snapshot := make([]TraceEntry, len(st.events))
-	copy(snapshot, st.events)
-	stillActive := st.active
-	if stillActive {
-		st.subscribers[subCh] = struct{}{}
-	}
-	doneCh := st.doneCh
-	st.mu.Unlock()
-
-	if stillActive {
-		defer func() {
-			st.mu.Lock()
-			delete(st.subscribers, subCh)
-			st.mu.Unlock()
-		}()
-	}
-
-	lastSeq := 0
-	for _, item := range snapshot {
-		lastSeq = item.Seq
-		raw, _ := json.Marshal(item)
-		_, _ = fmt.Fprintf(w, "event: trace\ndata: %s\n\n", raw)
-	}
-	flusher.Flush()
-
-	if !stillActive {
-		_, _ = fmt.Fprint(w, "event: done\ndata: {\"active\":false}\n\n")
-		flusher.Flush()
-		return
-	}
-
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case item := <-subCh:
-			if item.Seq <= lastSeq {
-				continue
-			}
-			lastSeq = item.Seq
-			raw, _ := json.Marshal(item)
-			_, _ = fmt.Fprintf(w, "event: trace\ndata: %s\n\n", raw)
-			flusher.Flush()
-		case <-doneCh:
-			for {
-				select {
-				case item := <-subCh:
-					if item.Seq > lastSeq {
-						lastSeq = item.Seq
-						raw, _ := json.Marshal(item)
-						_, _ = fmt.Fprintf(w, "event: trace\ndata: %s\n\n", raw)
-					}
-				default:
-					_, _ = fmt.Fprint(w, "event: done\ndata: {\"active\":false}\n\n")
-					flusher.Flush()
-					return
-				}
-			}
-		}
-	}
-}
-
 func (s *Store) handleGetProjectHITL(w http.ResponseWriter, r *http.Request) {
 	st, err := s.GetProjectHITLState(r.Context(), r.PathValue("id"))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -504,8 +205,10 @@ func (s *Store) handlePutProjectHITL(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "项目不存在。")
-	case err != nil:
+	case errors.Is(err, errHITLMode):
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case err != nil:
+		writeStoreError(w, "save project HITL mode", err)
 	default:
 		writeJSON(w, http.StatusOK, st)
 	}

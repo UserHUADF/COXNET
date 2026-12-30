@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
-
-	"research-agent/internal/inference"
 )
 
 const (
@@ -80,28 +78,21 @@ func readTopicStep[T any](ctx context.Context, db workspaceQuery, runID string, 
 	return result, err
 }
 
-func (s *Store) generateTopicStep(ctx context.Context, model *inference.Client, task Task, input, evidence, options string, selectedNumber int) (taskResult, error) {
-	var sources []reviewSource
-	if err := json.Unmarshal([]byte(evidence), &sources); err != nil {
-		return taskResult{}, err
+func (s *Store) generateTopicStep(ctx context.Context, w *workflowExecution) (taskResult, error) {
+	input := w.input
+	if w.stage.key == "sources" {
+		return taskResult{markdown: reviewSourcesMarkdown(w.sources)}, nil
 	}
-	stage := workflowStages[topicWorkflow][task.workflowStep]
-	if stage.key == "sources" {
-		return taskResult{markdown: reviewSourcesMarkdown(sources)}, nil
-	}
-	input += "\n\n本轮选题要求（JSON）\n" + options + "\n\n本轮固定的文献元数据（JSON）\n" + evidence
-	if len(sources) == 0 {
-		input += "\n本轮暂无已核验来源，请注明证据缺口，严禁在输出中编写任何 [@...] 引用键或占位示例。"
-	}
-	switch task.workflowStep {
+	input += "\n\n本轮选题要求（JSON）\n" + w.options + w.literatureContext()
+	switch w.task.workflowStep {
 	case topicBrainstormStep:
-		output, err := streamTaskMarkdown(ctx, model, stage.prompt, input)
+		output, err := streamTaskMarkdown(ctx, w.model, w.stage.prompt, input)
 		if err != nil {
 			return taskResult{}, err
 		}
 		return topicIdeasResult(output)
 	case topicShortlistStep:
-		ideas, err := readTopicStep[[]topicIdea](ctx, s.db, task.workflowRunID, topicBrainstormStep)
+		ideas, err := readTopicStep[[]topicIdea](ctx, s.db, w.task.workflowRunID, topicBrainstormStep)
 		if err != nil {
 			return taskResult{}, err
 		}
@@ -109,17 +100,17 @@ func (s *Store) generateTopicStep(ctx context.Context, model *inference.Client, 
 		if err != nil {
 			return taskResult{}, err
 		}
-		output, err := streamTaskMarkdown(ctx, model, stage.prompt, input+"\n\n已有构想（JSON）\n"+string(data))
+		output, err := streamTaskMarkdown(ctx, w.model, w.stage.prompt, input+"\n\n已有构想（JSON）\n"+string(data))
 		if err != nil {
 			return taskResult{}, err
 		}
-		return topicShortlistResult(output, ideas, sources)
+		return topicShortlistResult(output, ideas, w.sources)
 	case topicContractStep:
-		choice, err := readTopicStep[topicChoice](ctx, s.db, task.workflowRunID, topicShortlistStep)
+		choice, err := readTopicStep[topicChoice](ctx, s.db, w.task.workflowRunID, topicShortlistStep)
 		if err != nil {
 			return taskResult{}, err
 		}
-		selected, ok := choice.candidate(selectedNumber)
+		selected, ok := choice.candidate(w.selectedTopic)
 		if !ok {
 			return taskResult{}, errTopicCandidate
 		}
@@ -127,11 +118,11 @@ func (s *Store) generateTopicStep(ctx context.Context, model *inference.Client, 
 		if err != nil {
 			return taskResult{}, err
 		}
-		output, err := streamTaskMarkdown(ctx, model, stage.prompt, input+"\n\n所选构想（JSON）\n"+string(data))
+		output, err := streamTaskMarkdown(ctx, w.model, w.stage.prompt, input+"\n\n所选构想（JSON）\n"+string(data))
 		if err != nil {
 			return taskResult{}, err
 		}
-		if err := checkWorkflowCitations(output, sources, false); err != nil {
+		if err := checkWorkflowCitations(output, w.sources, false); err != nil {
 			return taskResult{}, workflowOutputError{err}
 		}
 		return taskResult{markdown: output}, nil

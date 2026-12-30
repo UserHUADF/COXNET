@@ -12,8 +12,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"research-agent/internal/inference"
 )
 
 const softwareRegistrationWorkflowV1 = "software-registration-v1"
@@ -213,26 +211,26 @@ func (s *Store) softwareDocumentExcerpts(ctx context.Context, materials []TurnRe
 	return excerpts, nil
 }
 
-func (s *Store) generateSoftwareRegistrationStep(ctx context.Context, model *inference.Client, project Project, task Task, stage workflowStage, input, options string) (taskResult, error) {
+func (s *Store) generateSoftwareRegistrationStep(ctx context.Context, w *workflowExecution) (taskResult, error) {
 	var settings softwareSettings
-	if err := json.Unmarshal([]byte(options), &settings); err != nil {
+	if err := json.Unmarshal([]byte(w.options), &settings); err != nil {
 		return taskResult{}, err
 	}
-	if stage.key == "application" {
-		_, manual, err := s.workflowArtifact(ctx, project.ProjectID, task.workflowRunID, "manuscript")
+	if w.stage.key == "application" {
+		_, manual, err := s.workflowArtifact(ctx, w.project.ProjectID, w.task.workflowRunID, "manuscript")
 		if err != nil {
 			return taskResult{}, err
 		}
-		_, program, err := s.workflowArtifact(ctx, project.ProjectID, task.workflowRunID, "program")
+		_, program, err := s.workflowArtifact(ctx, w.project.ProjectID, w.task.workflowRunID, "program")
 		if err != nil {
 			return taskResult{}, err
 		}
-		_, materials, err := s.workflowArtifact(ctx, project.ProjectID, task.workflowRunID, "sources")
+		_, materials, err := s.workflowArtifact(ctx, w.project.ProjectID, w.task.workflowRunID, "sources")
 		if err != nil {
 			return taskResult{}, err
 		}
 		text := fmt.Sprintf("软件著作权登记申请信息核对单\n\n软件全称 %s\n版本号 %s\n著作权人 待填写\n开发完成日期 待核实\n首次发表情况 待核实\n运行环境 待核实\n\n操作手册 SHA-256 %x\n程序材料 SHA-256 %x\n",
-			project.Title, settings.Version, sha256.Sum256([]byte(manual)), sha256.Sum256([]byte(program)))
+			w.project.Title, settings.Version, sha256.Sum256([]byte(manual)), sha256.Sum256([]byte(program)))
 		if strings.HasPrefix(program, softwareSampleHeading) {
 			text += "程序来源 模型生成的示例（待核对）\n"
 		}
@@ -243,25 +241,26 @@ func (s *Store) generateSoftwareRegistrationStep(ctx context.Context, model *inf
 	if err != nil {
 		return taskResult{}, err
 	}
-	switch stage.key {
+	switch w.stage.key {
 	case "sources":
-		return taskResult{markdown: softwareMaterialList(project.Title, settings, inputs)}, nil
+		return taskResult{markdown: softwareMaterialList(w.project.Title, settings, inputs),
+			programFromSources: len(inputs.archives) > 0 && len(inputs.sources) > 0}, nil
 	case "program":
-		if len(inputs.sources) > 0 || stage.prompt == "" {
+		if len(inputs.sources) > 0 || w.stage.prompt == "" {
 			return taskResult{markdown: softwareProgramMaterials(softwareProgramHeading, inputs.sources)}, nil
 		}
-		return s.generateSoftwareSample(ctx, model, project, task, stage.prompt, settings)
+		return s.generateSoftwareSample(ctx, w.model, w.project, w.task, w.stage.prompt, settings)
 	default:
 		excerpts, err := s.softwareDocumentExcerpts(ctx, settings.Materials, inputs)
 		if err != nil {
 			return taskResult{}, err
 		}
-		evidence, err := json.Marshal(excerpts)
+		documents, err := json.Marshal(excerpts)
 		if err != nil {
 			return taskResult{}, err
 		}
-		body, err := streamTaskMarkdown(ctx, model, softwareManualPrompt,
-			input+"\n\n登记设置（JSON）\n"+options+"\n\n固定文档节选（JSON）\n"+string(evidence))
+		body, err := streamTaskMarkdown(ctx, w.model, softwareManualPrompt,
+			w.input+"\n\n登记设置（JSON）\n"+w.options+"\n\n固定文档节选（JSON）\n"+string(documents))
 		return taskResult{markdown: body}, err
 	}
 }

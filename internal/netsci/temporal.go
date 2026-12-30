@@ -1,4 +1,4 @@
-package workbench
+package netsci
 
 import (
 	"context"
@@ -13,18 +13,18 @@ import (
 	"time"
 )
 
-type networkEvent struct {
+type event struct {
 	edge   int
 	at     *big.Rat
 	weight float64
 }
 
-type networkClock struct {
+type eventClock struct {
 	numeric, dated bool
 }
 
 // Integer timestamps can be compared without allocating cross products.
-func compareNetworkTime(a, b *big.Rat) int {
+func compareTime(a, b *big.Rat) int {
 	if a.IsInt() && b.IsInt() {
 		return a.Num().Cmp(b.Num())
 	}
@@ -32,15 +32,15 @@ func compareNetworkTime(a, b *big.Rat) int {
 }
 
 // Bound exponent and token lengths before allocating arbitrary-precision numbers.
-var networkNumericTime = regexp.MustCompile(`^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?$`)
-var networkSubnanosecond = regexp.MustCompile(`[.,][0-9]{10}`)
+var numericTime = regexp.MustCompile(`^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?$`)
+var subnanosecond = regexp.MustCompile(`[.,][0-9]{10}`)
 
-func (c *networkClock) parse(value string) (*big.Rat, error) {
+func (c *eventClock) parse(value string) (*big.Rat, error) {
 	if len(value) > 128 {
 		return nil, errors.New("时间字段超过 128 字节，请改用相对时间")
 	}
 	integer, intErr := strconv.ParseInt(value, 10, 64)
-	if intErr == nil || networkNumericTime.MatchString(value) {
+	if intErr == nil || numericTime.MatchString(value) {
 		if c.dated {
 			return nil, errors.New("不能混用数值和日期时间")
 		}
@@ -54,7 +54,7 @@ func (c *networkClock) parse(value string) (*big.Rat, error) {
 		}
 		return x, nil
 	}
-	if networkSubnanosecond.MatchString(value) {
+	if subnanosecond.MatchString(value) {
 		return nil, errors.New("ISO 日期时间最多支持 9 位小数，请改用数值时间")
 	}
 	for _, layout := range []string{time.DateOnly, time.RFC3339Nano, "2006-01-02T15:04:05", time.DateTime, "2006-01-02T15:04Z07:00", "2006-01-02T15:04"} {
@@ -73,7 +73,7 @@ func (c *networkClock) parse(value string) (*big.Rat, error) {
 	return nil, errors.New("请使用有限数值、ISO 日期或日期时间，例如 2026-01-01T08:00:00Z")
 }
 
-func networkTimeCeil(at *big.Rat) *big.Int {
+func timeCeil(at *big.Rat) *big.Int {
 	value, remainder := new(big.Int), new(big.Int)
 	value.DivMod(at.Num(), at.Denom(), remainder)
 	if remainder.Sign() != 0 {
@@ -82,7 +82,7 @@ func networkTimeCeil(at *big.Rat) *big.Int {
 	return value
 }
 
-func (c networkClock) label(at *big.Rat) string {
+func (c eventClock) label(at *big.Rat) string {
 	if c.numeric {
 		if places, exact := at.FloatPrec(); exact {
 			return at.FloatString(places)
@@ -90,26 +90,26 @@ func (c networkClock) label(at *big.Rat) string {
 		return at.RatString()
 	}
 	seconds, ns := new(big.Int), new(big.Int)
-	seconds.DivMod(networkTimeCeil(at), big.NewInt(1e9), ns)
+	seconds.DivMod(timeCeil(at), big.NewInt(1e9), ns)
 	return time.Unix(seconds.Int64(), ns.Int64()).UTC().Format(time.RFC3339Nano)
 }
 
-func (c networkClock) snapshots(ctx context.Context, events []networkEvent, edges []networkEdge, opt networkOptions) ([]networkSnapshot, error) {
+func (c eventClock) snapshots(ctx context.Context, events []event, edges []edge, opt Options) ([]Snapshot, error) {
 	lo, hi := events[0].at, events[0].at
 	integers := true
 	for _, ev := range events {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if compareNetworkTime(ev.at, lo) < 0 {
+		if compareTime(ev.at, lo) < 0 {
 			lo = ev.at
 		}
-		if compareNetworkTime(ev.at, hi) > 0 {
+		if compareTime(ev.at, hi) > 0 {
 			hi = ev.at
 		}
 		integers = integers && ev.at.IsInt()
 	}
-	n := opt.bins()
+	n := opt.Bins()
 	if lo.Cmp(hi) == 0 {
 		n = 1
 	}
@@ -125,7 +125,7 @@ func (c networkClock) snapshots(ctx context.Context, events []networkEvent, edge
 		labels[i] = c.label(bound)
 		// For integer events, t < boundary is equivalent to t < ceil(boundary).
 		if integers && !bound.IsInt() {
-			bounds[i] = new(big.Rat).SetInt(networkTimeCeil(bound))
+			bounds[i] = new(big.Rat).SetInt(timeCeil(bound))
 		}
 	}
 	bins := make([][]int, n)
@@ -133,14 +133,14 @@ func (c networkClock) snapshots(ctx context.Context, events []networkEvent, edge
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		i := sort.Search(n-1, func(j int) bool { return compareNetworkTime(ev.at, bounds[j+1]) < 0 })
+		i := sort.Search(n-1, func(j int) bool { return compareTime(ev.at, bounds[j+1]) < 0 })
 		bins[i] = append(bins[i], index)
 	}
 
-	out := make([]networkSnapshot, n)
+	out := make([]Snapshot, n)
 	var previous map[int]bool
 	for i, bin := range bins {
-		s := networkSnapshot{Index: i + 1, Start: labels[i], End: labels[i+1], Events: len(bin)}
+		s := Snapshot{Index: i + 1, Start: labels[i], End: labels[i+1], Events: len(bin)}
 		seen := make(map[int]bool)
 		// Only endpoints active in this window belong to its weak components.
 		ids := make(map[int]int)
@@ -178,13 +178,13 @@ func (c networkClock) snapshots(ctx context.Context, events []networkEvent, edge
 			return nil, errors.New("时间窗内边权之和超出浮点数范围，请缩放权重")
 		}
 		s.Nodes, s.Edges = len(adj), len(seen)
-		_, s.Largest = networkComponents(adj, nil)
+		_, s.Largest = components(adj, nil)
 		out[i], previous = s, seen
 	}
 	return out, nil
 }
 
-func (c networkClock) snapshotCard(windows []networkSnapshot, column int) string {
+func (c eventClock) snapshotCard(windows []Snapshot, column int) string {
 	var card strings.Builder
 	fmt.Fprintf(&card, "\n## 时序快照\n\n时间取第 %d 列，范围 %s 至 %s。", column, windows[0].Start, windows[len(windows)-1].End)
 	if c.dated {

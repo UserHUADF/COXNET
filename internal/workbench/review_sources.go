@@ -79,7 +79,7 @@ func reviewSourcesMarkdown(sources []reviewSource) string {
 	return out.String()
 }
 
-var reviewCitation = regexp.MustCompile(`\[@([^\]\s]+)\]`)
+var workflowCitationMarker = regexp.MustCompile(`(?i)\[\s*(?:-?@|cite\s*:)|\[[^\[\]\n]*\s-?@[a-z0-9]|\\cite[pt]?\b`)
 
 // stripMarkdownCode removes fenced code blocks and inline code spans so that
 // formatting hints such as `[@ref-…]` in outlines do not trigger false positives,
@@ -175,6 +175,7 @@ func stripInlineCodeSpans(s string) string {
 		}
 		if closed >= 0 {
 			out.WriteByte(' ')
+			out.WriteString(strings.Repeat("\n", strings.Count(s[i:closed], "\n")))
 			i = closed
 		} else {
 			out.WriteString(s[i : i+tickLen])
@@ -184,20 +185,33 @@ func stripInlineCodeSpans(s string) string {
 	return out.String()
 }
 
+// Use the same three citation syntaxes in validation, reference assembly and
+// delivery checks. Replacing a group by a non-letter also keeps it out of word counts.
+func maskWorkflowCitations(clean string) string {
+	for _, pattern := range []*regexp.Regexp{citeBracketAtPattern, citeColonPattern, citeLatexPattern} {
+		clean = pattern.ReplaceAllString(clean, "#") // Never form a valid outer group from nested citations.
+	}
+	return clean
+}
+
 func checkWorkflowCitations(markdown string, sources []reviewSource, requireCitation bool) error {
+	clean := stripMarkdownCode(markdown)
 	allowed := make(map[string]bool, len(sources))
 	for _, source := range sources {
 		allowed[source.Key] = true
 	}
-	cleaned := stripMarkdownCode(markdown)
-	matches := reviewCitation.FindAllStringSubmatch(cleaned, -1)
-	if requireCitation && len(matches) == 0 {
-		return errors.New("综述结果缺少文献引用。")
-	}
-	for _, match := range matches {
-		if !allowed[match[1]] {
+	keys := extractCitationKeysFromLine(clean)
+	for _, key := range keys {
+		if !allowed[key] {
 			return errors.New("阶段内容引用了本轮来源清单之外的文献键。")
 		}
+	}
+	// A remaining citation marker was not parsed, so its keys were never checked.
+	if workflowCitationMarker.MatchString(maskWorkflowCitations(clean)) {
+		return errors.New(`引用格式无法核验。请使用本轮文献键，按 [@ref-a; @ref-b]、[cite:ref-a,ref-b] 或 \cite{ref-a,ref-b} 引用，页码写在引用外。`)
+	}
+	if requireCitation && len(keys) == 0 {
+		return errors.New("综述结果缺少文献引用。")
 	}
 	return nil
 }

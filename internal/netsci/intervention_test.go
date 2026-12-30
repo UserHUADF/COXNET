@@ -1,4 +1,4 @@
-package workbench
+package netsci
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 
 func TestEdgeInterventionPath(t *testing.T) {
 	names := []string{"private-a", "b", "c", "d"}
-	edges := []networkEdge{{0, 1, 9}, {1, 2, 1}, {2, 3, 4}}
+	edges := []edge{{0, 1, 9}, {1, 2, 1}, {2, 3, 4}}
 	original := slices.Clone(edges)
 	points, text, err := runEdgeIntervention(t.Context(), names, edges, false, true, 3)
 	if err != nil || len(points) != 4 || !slices.Equal(original, edges) || strings.Contains(text, "private") {
@@ -30,7 +30,7 @@ func TestEdgeInterventionPath(t *testing.T) {
 		t.Errorf("incorrect random baseline: %+v", points)
 	}
 	again, replay, err := runEdgeIntervention(t.Context(), []string{"d", "c", "b", "private-a"},
-		[]networkEdge{{0, 1, 4}, {1, 2, 1}, {2, 3, 9}}, false, true, 3)
+		[]edge{{0, 1, 4}, {1, 2, 1}, {2, 3, 9}}, false, true, 3)
 	if err != nil || !slices.Equal(points, again) || replay != text {
 		t.Fatalf("edge order or orientation changed results: %v %+v", err, again)
 	}
@@ -39,7 +39,7 @@ func TestEdgeInterventionPath(t *testing.T) {
 func TestEdgeInterventionReciprocalArcs(t *testing.T) {
 	// b→a and b→c tie on out-degree × in-degree. b→a goes first, leaving a→b.
 	points, text, err := runEdgeIntervention(t.Context(), []string{"c", "b", "a", "isolated"},
-		[]networkEdge{{1, 0, 9}, {2, 1, 2}, {1, 2, 1}}, true, true, 3)
+		[]edge{{1, 0, 9}, {2, 1, 2}, {1, 2, 1}}, true, true, 3)
 	if err != nil || len(points) != 4 || !strings.Contains(text, "弱连通") {
 		t.Fatalf("directed experiment: %v %s", err, text)
 	}
@@ -52,10 +52,10 @@ func TestEdgeInterventionReciprocalArcs(t *testing.T) {
 
 func TestEdgeInterventionBudgets(t *testing.T) {
 	var names []string
-	var edges []networkEdge
+	var edges []edge
 	for i := range 21 {
 		names = append(names, fmt.Sprint(i))
-		edges = append(edges, networkEdge{i, (i + 1) % 21, 1})
+		edges = append(edges, edge{i, (i + 1) % 21, 1})
 	}
 	for _, test := range []struct{ budget, count, end int }{{0, 3, 2}, {1, 2, 1}, {21, 11, 21}} {
 		points, _, err := runEdgeIntervention(t.Context(), names, edges, false, false, test.budget)
@@ -87,11 +87,11 @@ func TestEdgeInterventionBudgets(t *testing.T) {
 func BenchmarkEdgeInterventionLimit(b *testing.B) {
 	const n = 20_000
 	names := make([]string, n)
-	var edges []networkEdge
+	var edges []edge
 	for i := range n {
 		names[i] = fmt.Sprint(i)
 		for j := 1; j <= 5; j++ {
-			edges = append(edges, networkEdge{i, (i + j) % n, float64(j)})
+			edges = append(edges, edge{i, (i + j) % n, float64(j)})
 		}
 	}
 	b.ResetTimer()

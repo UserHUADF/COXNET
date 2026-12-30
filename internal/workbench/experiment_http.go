@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"database/sql"
 	"errors"
 	"net/http"
 	"strconv"
@@ -10,6 +9,7 @@ import (
 
 	"research-agent/internal/executor"
 	"research-agent/internal/inference"
+	"research-agent/internal/netsci"
 )
 
 type workflows struct {
@@ -67,45 +67,44 @@ func (api workflows) networkProfile(w http.ResponseWriter, r *http.Request) {
 			*value = n
 		}
 	}
-	file, profile, err := api.store.validateNetworkFile(r.Context(), r.PathValue("id"), r.PathValue("versionId"), directed, opt, false)
+	file, result, err := api.store.validateNetworkFile(r.Context(), r.PathValue("id"), r.PathValue("versionId"), directed, opt, false)
 	if err != nil {
 		writeWorkflowError(w, "preview network", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, struct {
-		networkProfile
+		netsci.Profile
 		SHA256   string `json:"sha256"`
 		Directed bool   `json:"directed"`
-	}{profile, file.SHA256, directed})
+	}{result.Profile, file.SHA256, directed})
 }
 
 func (api workflows) latest(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("id")
-	project, err := api.store.getProject(r.Context(), projectID)
+	snapshot, err := api.store.workflowSnapshot(r.Context(), projectID)
 	if err != nil {
-		writeTaskError(w, "look up workflow project", err)
+		writeTaskError(w, "read workflow snapshot", err)
 		return
 	}
-	type stepInfo struct {
-		Key           string   `json:"key"`
-		Title         string   `json:"title"`
-		RequiresModel bool     `json:"requiresModel,omitempty"`
-		Optional      bool     `json:"optional,omitempty"`
-		DependsOn     []string `json:"dependsOn,omitempty"`
-	}
-	key := projectWorkflowKey(project.TemplateID)
-	stages := workflowStages[key]
-	deps := workflowStepDeps(key)
+	key := projectWorkflowKey(snapshot.templateID)
 	execReady := api.store.IsExecutorRoleConfigured(r.Context(), projectID, executor.RoleWorkflowExecute)
 	result := struct {
-		Run                   *WorkflowRun          `json:"run"`
-		Steps                 []stepInfo            `json:"steps"`
+		workflowSnapshot
+		Steps                 []projectTemplateStep `json:"steps"`
+		DefaultCheckpoints    bool                  `json:"defaultCheckpoints"`
+		DefaultMaxStepRetries int                   `json:"defaultMaxStepRetries"`
+		LocalRanges           bool                  `json:"localRanges"`
 		ModelConfigured       bool                  `json:"modelConfigured"`
 		ModelOptions          []modelOption         `json:"modelOptions,omitempty"`
 		Contests              []mathModelingContest `json:"contests,omitempty"`
 		SoftwarePDFConfigured *bool                 `json:"softwarePdfConfigured,omitempty"`
 		PatentWordConfigured  *bool                 `json:"patentWordConfigured,omitempty"`
-	}{Steps: make([]stepInfo, len(stages)), ModelConfigured: api.model != nil || execReady, ModelOptions: api.models.optionsFor(project.TemplateID)}
+	}{
+		Steps: describeWorkflow(key), DefaultCheckpoints: defaultTemplateCheckpoints(key), LocalRanges: true,
+		DefaultMaxStepRetries: defaultMaxStepRetries, ModelConfigured: api.model != nil || execReady,
+		ModelOptions:     api.models.optionsFor(snapshot.templateID),
+		workflowSnapshot: snapshot,
+	}
 	if key == mathModelingWorkflow {
 		result.Contests = allMathModelingContests()
 	}
@@ -114,23 +113,6 @@ func (api workflows) latest(w http.ResponseWriter, r *http.Request) {
 	}
 	if key == patentDisclosureWorkflow {
 		result.PatentWordConfigured = new(api.patentWordConfigured())
-	}
-	for index, stage := range stages {
-		result.Steps[index] = stepInfo{
-			Key:           stage.key,
-			Title:         stage.title,
-			RequiresModel: stage.prompt != "",
-			Optional:      stage.optional,
-			DependsOn:     deps[stage.key],
-		}
-	}
-	run, err := api.store.latestWorkflow(r.Context(), projectID)
-	switch {
-	case err == nil:
-		result.Run = &run
-	case !errors.Is(err, sql.ErrNoRows):
-		writeStoreError(w, "read workflow run", err)
-		return
 	}
 	writeJSON(w, http.StatusOK, result)
 }
@@ -172,16 +154,15 @@ func (api workflows) change(action string) http.HandlerFunc {
 		}
 		input.models = api.models
 		projectID := r.PathValue("id")
-		execReady := api.store.IsExecutorRoleConfigured(r.Context(), projectID, executor.RoleWorkflowExecute)
-		run, applied, err := api.store.applyWorkflow(r.Context(), projectID, action, input, api.model != nil || execReady)
+		run, applied, err := api.store.applyWorkflow(r.Context(), projectID, action, input, api.model != nil)
 		if err != nil {
 			writeWorkflowError(w, "change workflow run", err)
 			return
 		}
-		if (action == workflowPause && run.Status == workflowPausing) || (action == workflowCancel && run.Status == taskCancelling) {
+		if applied && ((action == workflowPause && run.Status == workflowPausing) || (action == workflowCancel && run.Status == taskCancelling)) {
 			api.store.stopTaskRun(projectID, run.stepTaskID)
 		}
-		if run.Status == taskQueued && (api.model != nil || execReady) {
+		if applied && run.Status == taskQueued {
 			switch action {
 			case workflowStart, workflowContinue, workflowRerun, workflowSelectTopic:
 				api.store.kickTaskQueue(projectID, api.model)
@@ -213,6 +194,8 @@ func writeWorkflowError(w http.ResponseWriter, actionLabel string, err error) {
 		writeError(w, http.StatusConflict, "WORKFLOW_STATE_CONFLICT", "当前工作流状态不支持此操作。")
 	case errors.Is(err, errWorkflowDependency):
 		writeError(w, http.StatusConflict, "WORKFLOW_DEPENDENCY_REQUIRED", "请先完成或更新该步骤之前的步骤。")
+	case errors.Is(err, errWorkflowHistoricalOrder):
+		writeError(w, http.StatusConflict, "WORKFLOW_HISTORICAL_ORDER", errWorkflowHistoricalOrder.Error())
 	case errors.Is(err, errWorkflowStep):
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "所选步骤不属于此工作流。")
 	case errors.Is(err, errWorkflowRange):

@@ -6,167 +6,22 @@ import (
 )
 
 var errWorkflowStepOrder = errors.New("workflow step order violates step definitions or hard dependencies")
+var errWorkflowHistoricalOrder = errors.New("旧版保存的步骤顺序无法满足当前步骤的前置条件。请下载已有成果，取消本轮后按新顺序启动。")
 
-// workflowStepDeps returns the hard prerequisite step keys for each step in a workflow template.
-// A step listed as depending on prerequisites cannot be ordered before any of those prerequisites.
-func workflowStepDeps(workflowKey string) map[string][]string {
-	switch workflowKey {
-	case networkPaperWorkflow:
-		stages := workflowStages[workflowKey]
-		deps := make(map[string][]string, len(stages)-1)
-		for i := 1; i < len(stages); i++ {
-			deps[stages[i].key] = []string{stages[i-1].key}
-		}
-		return deps
-	case experimentWorkflowV1:
-		return map[string][]string{
-			"plan":      {"scope"},
-			"checklist": {"plan"},
-		}
-	case experimentWorkflow:
-		return map[string][]string{
-			"plan": {"scope"},
-		}
-	case reviewWorkflow:
-		return map[string][]string{
-			"themes":     {"sources"},
-			"manuscript": {"themes"},
-		}
-	case paperWorkflow:
-		return map[string][]string{
-			"manuscript": {"outline"},
-			"structure":  {"manuscript"},
-		}
-	case topicWorkflow:
-		return map[string][]string{
-			"brainstorm": {"sources"},
-			"shortlist":  {"brainstorm"},
-			"contract":   {"shortlist"},
-		}
-	case proposalWorkflowV1:
-		return map[string][]string{
-			"outline":    {"sources"},
-			"manuscript": {"outline"},
-			"defense":    {"outline"},
-			"check":      {"manuscript"},
-		}
-	case proposalWorkflow:
-		deps := map[string][]string{
-			"outline": {"sources"},
-			"defense": {"outline"},
-			"check":   {"manuscript"},
-		}
-		sectionKeys := make([]string, 0, len(proposalSections))
-		for _, sec := range proposalSections {
-			deps[sec.key] = []string{"outline"}
-			sectionKeys = append(sectionKeys, sec.key)
-		}
-		deps["manuscript"] = sectionKeys
-		return deps
-	case coursePaperWorkflow:
-		deps := map[string][]string{
-			"check": {"manuscript"},
-		}
-		sectionKeys := make([]string, 0, len(courseSections[coursePaperWorkflow]))
-		for _, sec := range courseSections[coursePaperWorkflow] {
-			deps[sec.key] = []string{"outline"}
-			sectionKeys = append(sectionKeys, sec.key)
-		}
-		deps["manuscript"] = sectionKeys
-		return deps
-	case courseReportWorkflow:
-		deps := map[string][]string{
-			"outline": {"facts"},
-			"check":   {"manuscript"},
-		}
-		sectionKeys := make([]string, 0, len(courseSections[courseReportWorkflow]))
-		for _, sec := range courseSections[courseReportWorkflow] {
-			deps[sec.key] = []string{"outline"}
-			sectionKeys = append(sectionKeys, sec.key)
-		}
-		deps["manuscript"] = sectionKeys
-		return deps
-	case softwareRegistrationWorkflowV1:
-		return map[string][]string{
-			"manuscript":  {"sources"},
-			"program":     {"sources"},
-			"application": {"sources", "manuscript", "program"},
-		}
-	case softwareRegistrationWorkflow:
-		return map[string][]string{
-			"manuscript":  {"sources"},
-			"program":     {"sources", "manuscript"},
-			"application": {"sources", "manuscript", "program"},
-		}
-	case patentDisclosureWorkflowV1:
-		return map[string][]string{
-			"outline":    {"sources"},
-			"manuscript": {"outline"},
-			"check":      {"manuscript"},
-		}
-	case patentDisclosureWorkflow:
-		return map[string][]string{
-			"outline":    {"sources"},
-			"manuscript": {"outline"},
-			"figures":    {"manuscript"},
-			"check":      {"manuscript", "figures"},
-		}
-	case fullResearchWorkflow:
-		return map[string][]string{
-			"contract":   {"boundary", "literature"},
-			"experiment": {"contract"},
-			"manuscript": {"experiment"},
-			"check":      {"manuscript"},
-		}
-	case chinesePaperWorkflow:
-		return map[string][]string{
-			"outline":    {"scope"},
-			"manuscript": {"outline"},
-			"check":      {"manuscript"},
-		}
-	case humanitiesPaperWorkflow:
-		return map[string][]string{
-			"outline":    {"context"},
-			"manuscript": {"outline"},
-			"check":      {"manuscript"},
-		}
-	case thesisWorkflow:
-		return map[string][]string{
-			"outline":    {"spec"},
-			"manuscript": {"outline"},
-			"check":      {"manuscript"},
-		}
-	case existingMaterialsWorkflow:
-		return map[string][]string{
-			"plan":       {"inventory"},
-			"manuscript": {"plan"},
-			"check":      {"manuscript"},
-		}
-	case marketResearchWorkflow:
-		return map[string][]string{
-			"questionnaire": {"design"},
-			"analysis":      {"questionnaire"},
-			"manuscript":    {"questionnaire", "analysis"},
-		}
-	case mathModelingWorkflow:
-		return map[string][]string{
-			"decomposition": {"analysis"},
-			"modeling":      {"decomposition"},
-			"manuscript":    {"decomposition", "modeling"},
-		}
-	case bigDataContestWorkflow:
-		return map[string][]string{
-			"baseline":   {"eda"},
-			"iteration":  {"baseline"},
-			"manuscript": {"baseline", "iteration"},
-		}
-	default:
-		return nil
+func hasOrderedDependencies(stages []workflowStage, index int) bool {
+	if index < 0 || index >= len(stages) {
+		return false
 	}
+	for _, key := range stages[index].dependsOn {
+		if !slices.ContainsFunc(stages[:index], func(step workflowStage) bool { return step.key == key }) {
+			return false
+		}
+	}
+	return true
 }
 
 func workflowPrerequisitesMet(run WorkflowRun, stages []workflowStage, index int) bool {
-	prerequisites := workflowStepDeps(run.WorkflowKey)[stages[index].key]
+	prerequisites := stages[index].dependsOn
 	for _, key := range prerequisites {
 		if !slices.ContainsFunc(run.Steps[:index], func(step WorkflowStep) bool {
 			return step.Key == key && step.Status == taskSucceeded
@@ -185,53 +40,93 @@ func workflowPrerequisitesMet(run WorkflowRun, stages []workflowStage, index int
 }
 
 func validateWorkflowStepOrder(workflowKey string, stepOrder []string) ([]string, error) {
-	stages := workflowStages[workflowKey]
-	if len(stepOrder) != len(stages) {
+	_, ok := orderedStages(workflowStages[workflowKey], stepOrder, true)
+	if !ok {
 		return nil, errWorkflowStepOrder
 	}
-	pos := make(map[string]int, len(stages))
-	for i, stepKey := range stepOrder {
-		if _, dup := pos[stepKey]; dup {
-			return nil, errWorkflowStepOrder
-		}
-		if !slices.ContainsFunc(stages, func(s workflowStage) bool { return s.key == stepKey }) {
-			return nil, errWorkflowStepOrder
-		}
-		pos[stepKey] = i
-	}
-	deps := workflowStepDeps(workflowKey)
-	for stepKey, prereqs := range deps {
-		stepIdx, ok := pos[stepKey]
-		if !ok {
-			continue
-		}
-		for _, prereq := range prereqs {
-			prereqIdx, ok := pos[prereq]
-			if ok && stepIdx < prereqIdx {
-				return nil, errWorkflowStepOrder
-			}
-		}
-	}
-	return append([]string(nil), stepOrder...), nil
+	return slices.Clone(stepOrder), nil
 }
 
-func workflowStagesForRun(workflowKey, optionsJSON string) []workflowStage {
-	defaults := workflowStages[workflowKey]
-	cfg := parseWorkflowRunConfig(optionsJSON)
-	if len(cfg.StepOrder) == 0 || len(cfg.StepOrder) != len(defaults) {
-		return defaults
+// A new run must satisfy every hard dependency. Stored step numbers refer to
+// the original order, even if a later release has tightened the dependency rules.
+func orderedStages(defaults []workflowStage, keys []string, enforceDependencies bool) ([]workflowStage, bool) {
+	if len(defaults) == 0 || len(keys) != len(defaults) {
+		return nil, false
 	}
 	byKey := make(map[string]workflowStage, len(defaults))
 	for _, stage := range defaults {
 		byKey[stage.key] = stage
 	}
-	ordered := make([]workflowStage, 0, len(defaults))
-	for _, stepKey := range cfg.StepOrder {
-		stage, ok := byKey[stepKey]
-		if !ok {
-			return defaults
+	ordered := make([]workflowStage, 0, len(keys))
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		stage, exists := byKey[key]
+		if !exists || seen[key] {
+			return nil, false
 		}
+		if enforceDependencies {
+			for _, prereq := range stage.dependsOn {
+				if !seen[prereq] {
+					return nil, false
+				}
+			}
+		}
+		seen[key] = true
 		ordered = append(ordered, stage)
 	}
+	return ordered, true
+}
+
+func workflowStagesForRun(workflowKey, optionsJSON string) []workflowStage {
+	cfg, err := parseWorkflowRunConfig(optionsJSON)
+	if err != nil {
+		return nil
+	}
+	return cfg.stages(workflowKey)
+}
+
+// Software registration uses model-generated sample code only in the absence
+// of actual sources. Plain source names were recorded even by earlier builds.
+// Archives qualify only after the sources step has inspected their members.
+func (cfg workflowRunConfig) stages(key string) []workflowStage {
+	stages := stagesInOrder(key, cfg.StepOrder)
+	if key != softwareRegistrationWorkflow || !(cfg.ProgramFromSources ||
+		slices.ContainsFunc(cfg.Materials, func(m TurnReference) bool { return softwareSourcePath(m.Name) })) {
+		return stages
+	}
+	stages = slices.Clone(stages)
+	for i := range stages {
+		if stages[i].key == "program" {
+			stages[i].prompt = ""
+		}
+	}
+	return stages
+}
+
+func stagesInOrder(workflowKey string, order []string) []workflowStage {
+	defaults := workflowStages[workflowKey]
+	if len(order) == 0 {
+		return defaults
+	}
+	// Never attach a stored artifact to the wrong key on a damaged order.
+	ordered, _ := orderedStages(defaults, order, false)
 	return ordered
+}
+
+// The requested range, including any steps after a checkpoint, must be local.
+// The first step is always executed, even when rerunning a previously skipped one.
+func localWorkflowRange(stages []workflowStage, first, end int, skipped []string) bool {
+	if end == workflowThroughLast {
+		end = len(stages) - 1
+	}
+	if first < 0 || first > end || end >= len(stages) {
+		return false
+	}
+	for i := first; i <= end; i++ {
+		stage := stages[i]
+		if stage.prompt != "" && (i == first || !stage.optional || !slices.Contains(skipped, stage.key)) {
+			return false
+		}
+	}
+	return true
 }

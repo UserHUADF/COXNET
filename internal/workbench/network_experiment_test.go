@@ -1,14 +1,66 @@
 package workbench
 
 import (
+	"bytes"
 	"encoding/csv"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"research-agent/internal/netsci"
 )
+
+func TestNetworkExperimentStoredSeriesCompatibility(t *testing.T) {
+	// Reproduce the checked-in example with the exact LF bytes used to create
+	// its SHA-256, including on Windows checkouts with core.autocrlf enabled.
+	raw, err := os.ReadFile("../../docs/assets/network-example.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+	table := networkTable{
+		NetworkVersionID: "fixed", NetworkPath: "data/network-example.csv",
+		NetworkSHA256: digestHex(raw), NetworkDirected: true,
+		NetworkOptions: networkOptions{WeightColumn: 3, TimeColumn: 4, TimeBins: 6, EdgeBudget: 14},
+	}
+	result, err := netsci.Analyze(t.Context(), raw, table.NetworkDirected, table.NetworkOptions, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	experiment, report := table.experiment(result)
+	if !strings.Contains(report, table.NetworkSHA256) || result.Profile.Events != 42 ||
+		result.Profile.TotalWeight != 396 || result.Profile.Edges != 35 || result.Profile.Nodes != 15 {
+		t.Fatal("example results differ from the published data card")
+	}
+	payload, err := json.Marshal(experiment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(slices.Sorted(maps.Keys(fields)), ","); got != "Directed,Null,Options,Profile,Removal,SHA256,VersionID" {
+		t.Fatalf("stored workflow measurement fields changed: %s", got)
+	}
+	var restored networkExperiment
+	if err := json.Unmarshal(payload, &restored); err != nil {
+		t.Fatal(err)
+	}
+	svg, err := os.ReadFile("../../docs/assets/network-example.svg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.svg() != string(svg) || restored.csv() != experiment.csv() {
+		t.Fatal("archived series cannot reproduce the example figure or numerical export")
+	}
+}
 
 func TestNetworkExperimentPreviewAndValidation(t *testing.T) {
 	ctx := t.Context()

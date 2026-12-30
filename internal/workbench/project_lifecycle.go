@@ -247,12 +247,7 @@ func (s *Store) patchProject(ctx context.Context, id string, input patchProjectI
 			maxRuns != input.MaxModelRuns.NullInt64 || maxTokens != input.MaxOutputTokens.NullInt64 {
 			return Project{}, errRequestConflict
 		}
-		project, err := scanProject(tx.QueryRowContext(ctx, `SELECT `+projectColumns+` FROM projects WHERE project_id = ?`, id))
-		if err != nil {
-			return Project{}, err
-		}
-		project.ModelRunsUsed, err = projectModelRunsUsed(ctx, tx, id)
-		return project, err
+		return scanProject(tx.QueryRowContext(ctx, `SELECT `+projectColumns+` FROM projects WHERE project_id = ?`, id))
 	}
 
 	project, err := scanProject(tx.QueryRowContext(ctx, `UPDATE projects
@@ -274,10 +269,6 @@ func (s *Store) patchProject(ctx context.Context, id string, input patchProjectI
 		if _, err := tx.ExecContext(ctx, `DELETE FROM engineering_previews WHERE project_id = ?`, id); err != nil {
 			return Project{}, err
 		}
-	}
-	project.ModelRunsUsed, err = projectModelRunsUsed(ctx, tx, id)
-	if err != nil {
-		return Project{}, err
 	}
 	return project, tx.Commit()
 }

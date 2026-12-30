@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"research-agent/internal/inference"
 )
 
 const patentDisclosureWorkflowV1 = "patent-disclosure-v1"
@@ -118,19 +116,19 @@ func patentManuscriptSections(markdown string) ([]int, error) {
 	return lines, nil
 }
 
-func (s *Store) generatePatentStep(ctx context.Context, model *inference.Client, project Project, task Task, workflow, input, options string) (taskResult, error) {
-	stage := workflowStagesForRun(workflow, options)[task.workflowStep]
+func (s *Store) generatePatentStep(ctx context.Context, w *workflowExecution) (taskResult, error) {
+	input := w.input
 	var settings patentSettings
-	if err := json.Unmarshal([]byte(options), &settings); err != nil {
+	if err := json.Unmarshal([]byte(w.options), &settings); err != nil {
 		return taskResult{}, err
 	}
-	switch stage.key {
+	switch w.stage.key {
 	case "sources":
-		return taskResult{markdown: patentSourceList(project.Title, settings)}, nil
+		return taskResult{markdown: patentSourceList(w.project.Title, settings)}, nil
 	case "figures":
-		return s.generatePatentFigures(ctx, model, project.ProjectID, task.workflowRunID, stage.prompt, input)
+		return s.generatePatentFigures(ctx, w.model, w.project.ProjectID, w.task.workflowRunID, w.stage.prompt, input)
 	case "check":
-		return s.patentDeliveryCheck(ctx, project.ProjectID, task.workflowRunID, workflow, settings)
+		return s.patentDeliveryCheck(ctx, w.project.ProjectID, w.task.workflowRunID, w.key, settings)
 	}
 
 	excerpts, err := s.turnMaterialExcerpts(ctx, settings.Materials)
@@ -145,18 +143,18 @@ func (s *Store) generatePatentStep(ctx context.Context, model *inference.Client,
 		return taskResult{}, err
 	}
 	input += "\n\n本轮固定的交底材料（JSON）\n" + string(payload)
-	if stage.key == "manuscript" {
-		_, outline, err := s.workflowArtifact(ctx, project.ProjectID, task.workflowRunID, "outline")
+	if w.stage.key == "manuscript" {
+		_, outline, err := s.workflowArtifact(ctx, w.project.ProjectID, w.task.workflowRunID, "outline")
 		if err != nil {
 			return taskResult{}, err
 		}
 		input += "\n\n已保存的技术方案草案\n" + excerptRunes(outline, 3000)
 	}
-	markdown, err := streamTaskMarkdown(ctx, model, stage.prompt, input)
+	markdown, err := streamTaskMarkdown(ctx, w.model, w.stage.prompt, input)
 	if err != nil {
 		return taskResult{}, err
 	}
-	if stage.key == "manuscript" {
+	if w.stage.key == "manuscript" {
 		if _, err := patentManuscriptSections(markdown); err != nil {
 			return taskResult{}, workflowOutputError{err}
 		}

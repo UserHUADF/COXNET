@@ -147,7 +147,9 @@ func (s *Store) drainTaskQueue(projectID string, worker *taskWorker) {
 		if task.workflowRunID != "" && status == taskFailed {
 			message = "此步骤未生成成果。检查模型连接后，可从此步骤继续。"
 			var invalid workflowOutputError
-			if errors.As(err, &invalid) {
+			if errors.Is(err, errWorkflowHistoricalOrder) {
+				message = errWorkflowHistoricalOrder.Error()
+			} else if errors.As(err, &invalid) {
 				message = invalid.Error() + "可以继续重试此步骤。"
 			}
 		}
@@ -236,6 +238,7 @@ type taskResult struct {
 	imageMaterial      Material
 	findings           []reviewFinding
 	topicData          string
+	programFromSources bool
 	reviewStopReason   string
 	modelBudgetBlocked bool
 	repairExhausted    bool
@@ -303,6 +306,11 @@ func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client,
 	case imageGenerationTask:
 		return s.runImageGeneration(ctx, model, projectID, task)
 	}
+	// A workflow can include deterministic local steps. Its frozen stage
+	// determines whether a model is needed and which connection may run it.
+	if task.workflowRunID != "" {
+		return s.generateWorkflowResult(ctx, model, project, task, execRoleReady)
+	}
 	if !execRoleReady {
 		if model == nil {
 			return taskResult{}, errModelUnavailable
@@ -331,9 +339,6 @@ func (s *Store) generateTaskResult(ctx context.Context, model *inference.Client,
 	case task.selectionEdit:
 		markdown, err := s.generateSelectionEdit(ctx, model, projectID, task)
 		return taskResult{markdown: markdown}, err
-	}
-	if task.workflowRunID != "" {
-		return s.generateWorkflowResult(ctx, model, project, task)
 	}
 	input := researchTaskInput(project, task.Instruction)
 	if task.SourceTurnID != "" {

@@ -71,6 +71,7 @@ type projectArchiveManifest struct {
 	WorkspaceFiles []projectArchiveFile      `json:"workspaceFiles"`
 	Citations      []projectArchiveCitation  `json:"citations"`
 	Artifacts      []projectArchiveArtifact  `json:"artifacts"`
+	StepOrders     map[string][]string       `json:"stepOrders,omitempty"`
 }
 
 type projectArchiveProjectMeta struct {
@@ -116,13 +117,15 @@ type projectArchiveCitationSummary struct {
 }
 
 type projectArchiveArtifact struct {
-	RunID       string `json:"runId"`
-	WorkflowKey string `json:"workflowKey,omitempty"`
-	StepKey     string `json:"stepKey"`
-	Name        string `json:"name"`
-	SHA256      string `json:"sha256"`
-	Size        int64  `json:"size"`
-	CreatedAt   string `json:"createdAt"`
+	RunID         string             `json:"runId"`
+	WorkflowKey   string             `json:"workflowKey,omitempty"`
+	StepKey       string             `json:"stepKey"`
+	Name          string             `json:"name"`
+	SHA256        string             `json:"sha256"`
+	Size          int64              `json:"size"`
+	CreatedAt     string             `json:"createdAt"`
+	Superseded    bool               `json:"superseded,omitempty"`
+	NetworkResult *archiveNetworkRef `json:"networkResult,omitempty"`
 }
 
 type ProjectArchivePreview struct {
@@ -458,7 +461,7 @@ func (s *Store) buildProjectArchive(ctx context.Context, projectID string, out i
 	}
 	citRows.Close()
 
-	artRows, err := tx.QueryContext(ctx, `SELECT t.workflow_run_id, w.workflow_key, COALESCE(w.options_json, ''), t.workflow_step, t.markdown, t.created_at
+	artRows, err := tx.QueryContext(ctx, `SELECT t.workflow_run_id, w.workflow_key, COALESCE(w.options_json, ''), t.workflow_step, t.markdown, t.created_at, t.workflow_topic_data, t.workflow_superseded
 		FROM tasks t
 		JOIN workflow_runs w ON w.run_id = t.workflow_run_id AND w.project_id = t.project_id
 		WHERE t.project_id = ? AND t.status = 'SUCCEEDED' AND t.workflow_run_id IS NOT NULL AND t.workflow_step IS NOT NULL
@@ -466,17 +469,31 @@ func (s *Store) buildProjectArchive(ctx context.Context, projectID string, out i
 	if err != nil {
 		return "", err
 	}
+	var networkBytes int64
 	for artRows.Next() {
 		var a projectArchiveArtifact
-		var workflowKey, optionsJSON, markdown string
+		var workflowKey, optionsJSON, markdown, topicData string
 		var stepIdx int
-		if err := artRows.Scan(&a.RunID, &workflowKey, &optionsJSON, &stepIdx, &markdown, &a.CreatedAt); err != nil {
+		if err := artRows.Scan(&a.RunID, &workflowKey, &optionsJSON, &stepIdx, &markdown, &a.CreatedAt, &topicData, &a.Superseded); err != nil {
 			artRows.Close()
 			return "", err
 		}
-		stages := workflowStagesForRun(workflowKey, optionsJSON)
+		cfg, err := parseWorkflowRunConfig(optionsJSON)
+		if err != nil {
+			artRows.Close()
+			return "", err
+		}
+		order := cfg.StepOrder
+		stages := stagesInOrder(workflowKey, order)
 		if stepIdx < 0 || stepIdx >= len(stages) {
-			continue
+			artRows.Close()
+			return "", fmt.Errorf("%w: invalid stored workflow position", errInvalidProjectArchive)
+		}
+		if len(order) > 0 {
+			if manifest.StepOrders == nil {
+				manifest.StepOrders = make(map[string][]string)
+			}
+			manifest.StepOrders[a.RunID] = order
 		}
 		stage := stages[stepIdx]
 		a.WorkflowKey = workflowKey
@@ -485,10 +502,24 @@ func (s *Store) buildProjectArchive(ctx context.Context, projectID string, out i
 		sum := sha256.Sum256([]byte(markdown))
 		a.SHA256 = hex.EncodeToString(sum[:])
 		a.Size = int64(len(markdown))
+		if workflowKey == networkPaperWorkflow && stage.key == "baseline" && topicData != "" {
+			data, err := archiveNetworkData(a.SHA256, topicData)
+			if err != nil {
+				artRows.Close()
+				return "", err
+			}
+			a.NetworkResult = &archiveNetworkRef{SHA256: digestHex(data), Size: int64(len(data))}
+			networkBytes += a.NetworkResult.Size
+			if networkBytes > maxProjectArchiveExpandedBytes {
+				artRows.Close()
+				return "", errProjectArchiveTooLarge
+			}
+			recordObject(a.NetworkResult.SHA256)
+			inlineObjects[a.NetworkResult.SHA256] = data
+		}
 		manifest.Artifacts = append(manifest.Artifacts, a)
 		if !seenObjects[a.SHA256] {
-			seenObjects[a.SHA256] = true
-			objectDigests = append(objectDigests, a.SHA256)
+			recordObject(a.SHA256)
 			inlineObjects[a.SHA256] = []byte(markdown)
 		}
 	}
@@ -620,12 +651,14 @@ func (s *Store) handleProjectArchiveExport(w http.ResponseWriter, r *http.Reques
 }
 
 type parsedProjectArchive struct {
-	manifest      projectArchiveManifest
-	objectSizes   map[string]int64
-	zipReader     *zip.Reader
-	objectFiles   map[string]*zip.File
-	totalBytes    int64
-	archiveSHA256 string
+	workflows      []archiveWorkflow
+	manifest       projectArchiveManifest
+	networkResults map[string]string
+	objectSizes    map[string]int64
+	zipReader      *zip.Reader
+	objectFiles    map[string]*zip.File
+	totalBytes     int64
+	archiveSHA256  string
 }
 
 func readProjectArchiveUpload(w http.ResponseWriter, r *http.Request) (*os.File, int64, bool) {
@@ -716,6 +749,9 @@ func parseAndVerifyProjectArchive(file *os.File, size int64) (*parsedProjectArch
 	if err := dec.Decode(&manifest); err != nil {
 		return nil, fmt.Errorf("%w: decode manifest: %v", errInvalidProjectArchive, err)
 	}
+	if dec.Decode(new(json.RawMessage)) != io.EOF {
+		return nil, fmt.Errorf("%w: trailing manifest data", errInvalidProjectArchive)
+	}
 	if manifest.Version != projectArchiveFormatVersion {
 		return nil, fmt.Errorf("%w: unsupported version %d", errInvalidProjectArchive, manifest.Version)
 	}
@@ -781,6 +817,14 @@ func parseAndVerifyProjectArchive(file *os.File, size int64) (*parsedProjectArch
 			return nil, err
 		}
 	}
+	workflows, err := organizeArchiveWorkflows(manifest)
+	if err != nil {
+		return nil, err
+	}
+	networkObjects, err := archiveNetworkObjects(manifest, expectedSizes)
+	if err != nil {
+		return nil, err
+	}
 	for _, c := range manifest.Citations {
 		if _, err := literature.NormalizeDOI(c.DOI); err != nil {
 			return nil, fmt.Errorf("%w: invalid citation doi", errInvalidProjectArchive)
@@ -793,6 +837,7 @@ func parseAndVerifyProjectArchive(file *os.File, size int64) (*parsedProjectArch
 
 	// Verify every expected object exists in ZIP and matches its declared SHA-256 and size.
 	var totalExpanded int64
+	networkResults := make(map[string]string, len(networkObjects))
 	for digest, wantSize := range expectedSizes {
 		zf, ok := objectFiles[digest]
 		if !ok {
@@ -807,7 +852,14 @@ func parseAndVerifyProjectArchive(file *os.File, size int64) (*parsedProjectArch
 		if limit < 0 {
 			limit = 0
 		}
-		n, copyErr := io.Copy(hash, io.LimitReader(orc, limit+1))
+		var sink io.Writer = hash
+		var data bytes.Buffer
+		network, isNetwork := networkObjects[digest]
+		if isNetwork {
+			limit = min(limit, wantSize)
+			sink = io.MultiWriter(hash, &data)
+		}
+		n, copyErr := io.Copy(sink, io.LimitReader(orc, limit+1))
 		_ = orc.Close()
 		if copyErr != nil {
 			return nil, fmt.Errorf("%w: read object %s", errInvalidProjectArchive, digest)
@@ -818,6 +870,17 @@ func parseAndVerifyProjectArchive(file *os.File, size int64) (*parsedProjectArch
 		}
 		if n != wantSize || hex.EncodeToString(hash.Sum(nil)) != digest {
 			return nil, fmt.Errorf("%w: object %s digest or size mismatch", errInvalidProjectArchive, digest)
+		}
+		if isNetwork {
+			payload, err := decodeArchiveNetworkData(network.reportSHA256, data.Bytes())
+			if err != nil {
+				return nil, err
+			}
+			networkResults[digest] = payload
+			// Snapshot-only objects go to the task record, not the file store.
+			if !network.shared {
+				delete(expectedSizes, digest)
+			}
 		}
 	}
 
@@ -830,12 +893,14 @@ func parseAndVerifyProjectArchive(file *os.File, size int64) (*parsedProjectArch
 	}
 
 	return &parsedProjectArchive{
-		manifest:      manifest,
-		objectSizes:   expectedSizes,
-		zipReader:     reader,
-		objectFiles:   objectFiles,
-		totalBytes:    totalExpanded,
-		archiveSHA256: hex.EncodeToString(archiveHash.Sum(nil)),
+		manifest:       manifest,
+		workflows:      workflows,
+		networkResults: networkResults,
+		objectSizes:    expectedSizes,
+		zipReader:      reader,
+		objectFiles:    objectFiles,
+		totalBytes:     totalExpanded,
+		archiveSHA256:  hex.EncodeToString(archiveHash.Sum(nil)),
 	}, nil
 }
 
@@ -893,38 +958,6 @@ type archiveImportReceipt struct {
 	ImportedFiles     int    `json:"importedFiles"`
 	ImportedCitations int    `json:"importedCitations"`
 	ArtifactCount     int    `json:"artifactCount"`
-}
-
-func resolveArchiveArtifactWorkflow(artifacts []projectArchiveArtifact, templateID string) string {
-	for _, a := range artifacts {
-		if a.WorkflowKey != "" {
-			if _, ok := workflowStages[a.WorkflowKey]; ok {
-				return a.WorkflowKey
-			}
-		}
-	}
-	// Match by artifact filename and step key against known workflow definitions.
-	bestKey := ""
-	bestMatches := 0
-	for wfKey, stages := range workflowStages {
-		matches := 0
-		for _, a := range artifacts {
-			for _, st := range stages {
-				if st.key == a.StepKey && workflowArtifactFilename(wfKey, st) == a.Name {
-					matches++
-					break
-				}
-			}
-		}
-		if matches > bestMatches || (matches == bestMatches && matches > 0 && wfKey > bestKey) {
-			bestMatches = matches
-			bestKey = wfKey
-		}
-	}
-	if bestKey != "" {
-		return bestKey
-	}
-	return experimentWorkflow
 }
 
 func (s *Store) replayedArchiveImport(ctx context.Context, db workspaceQuery, existing Project, archiveSHA256 string) (ProjectArchiveImportResult, error) {
@@ -1138,75 +1171,10 @@ func (s *Store) importProjectArchive(ctx context.Context, requestID string, pars
 		}
 	}
 
-	// Restore archived workflow artifacts as downloadable historical workflow runs and tasks.
-	importedArtifacts := 0
-	if len(parsed.manifest.Artifacts) > 0 {
-		var runOrder []string
-		byRun := make(map[string][]projectArchiveArtifact)
-		for _, a := range parsed.manifest.Artifacts {
-			runKey := strings.TrimSpace(a.RunID)
-			if runKey == "" {
-				runKey = "archived-run"
-			}
-			if _, ok := byRun[runKey]; !ok {
-				runOrder = append(runOrder, runKey)
-			}
-			byRun[runKey] = append(byRun[runKey], a)
-		}
-		for _, srcRunID := range runOrder {
-			runArtifacts := byRun[srcRunID]
-			wfKey := resolveArchiveArtifactWorkflow(runArtifacts, meta.TemplateID)
-			stages := workflowStages[wfKey]
-			if len(stages) == 0 {
-				continue
-			}
-			stepIdxByKey := make(map[string]int, len(stages))
-			for idx, st := range stages {
-				stepIdxByKey[st.key] = idx
-			}
-			runCreatedAt := runArtifacts[0].CreatedAt
-			if _, err := time.Parse(createdAtLayout, runCreatedAt); err != nil {
-				runCreatedAt = now
-			}
-			newRunID := rand.Text()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO workflow_runs (run_id, project_id, workflow_key, status, revision, checkpoints, created_at, project_title)
-				VALUES (?, ?, ?, ?, 1, 0, ?, ?)`,
-				newRunID, newProjectID, wfKey, workflowImported, runCreatedAt, meta.Title); err != nil {
-				return ProjectArchiveImportResult{}, err
-			}
-			for _, a := range runArtifacts {
-				stepIdx, ok := stepIdxByKey[a.StepKey]
-				if !ok {
-					return ProjectArchiveImportResult{}, fmt.Errorf("%w: unknown artifact step %q for workflow %q", errInvalidProjectArchive, a.StepKey, wfKey)
-				}
-				rc, err := s.openObject(a.SHA256)
-				if err != nil {
-					return ProjectArchiveImportResult{}, err
-				}
-				raw, readErr := io.ReadAll(rc)
-				_ = rc.Close()
-				if readErr != nil {
-					return ProjectArchiveImportResult{}, readErr
-				}
-				createdAt := a.CreatedAt
-				if _, err := time.Parse(createdAtLayout, createdAt); err != nil {
-					createdAt = now
-				}
-				// Mark any earlier imported version of the same step superseded so the latest remains current.
-				if _, err := tx.ExecContext(ctx, `UPDATE tasks SET workflow_superseded = 1
-					WHERE project_id = ? AND workflow_run_id = ? AND workflow_step = ?`,
-					newProjectID, newRunID, stepIdx); err != nil {
-					return ProjectArchiveImportResult{}, err
-				}
-				if _, err := tx.ExecContext(ctx, `INSERT INTO tasks (project_id, task_id, instruction, revision, status, created_at, workflow_run_id, workflow_step, markdown, inputs_json)
-					VALUES (?, ?, ?, 1, 'SUCCEEDED', ?, ?, ?, ?, '[]')`,
-					newProjectID, rand.Text(), a.StepKey, createdAt, newRunID, stepIdx, string(raw)); err != nil {
-					return ProjectArchiveImportResult{}, err
-				}
-				importedArtifacts++
-			}
-		}
+	if err := s.restoreArchivedWorkflows(ctx, tx, newProjectID, now, parsed); err != nil {
+		return ProjectArchiveImportResult{}, err
 	}
+	importedArtifacts := len(parsed.manifest.Artifacts)
 
 	if err := appendProjectEvent(ctx, tx, newProjectID, projectEventArchiveImported, requestID, "已导入项目归档", map[string]any{
 		"requestId":         requestID,

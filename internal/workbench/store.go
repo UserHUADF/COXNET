@@ -25,7 +25,7 @@ import (
 const (
 	workspaceDatabase      = "projects.sqlite3"
 	workspaceSchemaVersion = 73
-	projectColumns         = `project_id, title, display_name, template_id, status, revision, created_at, goal, deliverables, default_turn_mode, max_model_runs, max_output_tokens`
+	projectColumns         = `project_id, title, display_name, template_id, status, revision, created_at, goal, deliverables, default_turn_mode, max_model_runs, max_output_tokens, model_runs_used`
 	// Fixed-width UTC timestamps sort chronologically in SQLite.
 	createdAtLayout = "2006-01-02T15:04:05.000000000Z"
 )
@@ -34,16 +34,16 @@ var errRequestConflict = errors.New("request ID is already used for a different 
 
 // Project is the API representation of a research project.
 type Project struct {
-	ProjectID       string `json:"projectId"`
-	Title           string `json:"title"`
-	DisplayName     string `json:"displayName"`
-	TemplateID      string `json:"templateId"`
-	Status          string `json:"status"`
-	Revision        int    `json:"revision"`
-	CreatedAt       string `json:"createdAt"`
-	Goal            string `json:"goal,omitempty"`
-	Deliverables    string `json:"deliverables,omitempty"`
-	DefaultTurnMode string `json:"defaultTurnMode"`
+	ProjectID       string                `json:"projectId"`
+	Title           string                `json:"title"`
+	DisplayName     string                `json:"displayName"`
+	TemplateID      string                `json:"templateId"`
+	Status          string                `json:"status"`
+	Revision        int                   `json:"revision"`
+	CreatedAt       string                `json:"createdAt"`
+	Goal            string                `json:"goal,omitempty"`
+	Deliverables    string                `json:"deliverables,omitempty"`
+	DefaultTurnMode string                `json:"defaultTurnMode"`
 	MaxModelRuns    int                   `json:"maxModelRuns"`
 	MaxOutputTokens int                   `json:"maxOutputTokens"`
 	ModelRunsUsed   int                   `json:"modelRunsUsed"`
@@ -51,9 +51,9 @@ type Project struct {
 }
 
 const (
-	projectStartSaveOnly      = "save_only"
-	projectStartWorkflow      = "start_workflow"
-	projectStartCollaborate   = "collaborate"
+	projectStartSaveOnly    = "save_only"
+	projectStartWorkflow    = "start_workflow"
+	projectStartCollaborate = "collaborate"
 )
 
 type createProjectInput struct {
@@ -763,10 +763,6 @@ func (s *Store) createProjectWithWorkflow(ctx context.Context, input createProje
 	if err != nil {
 		return Project{}, nil, false, err
 	}
-	project.ModelRunsUsed, err = projectModelRunsUsed(ctx, tx, project.ProjectID)
-	if err != nil {
-		return Project{}, nil, false, err
-	}
 	if project.TemplateID == "automatic_review" {
 		project.ReviewOptions, err = readProjectReviewDefaultsQuery(ctx, tx, project.ProjectID)
 		if err != nil {
@@ -814,11 +810,6 @@ func (s *Store) getProject(ctx context.Context, id string) (Project, error) {
 	if err != nil {
 		return Project{}, err
 	}
-	used, err := projectModelRunsUsed(ctx, s.db, id)
-	if err != nil {
-		return Project{}, err
-	}
-	project.ModelRunsUsed = used
 	if project.TemplateID == "automatic_review" {
 		project.ReviewOptions, err = readProjectReviewDefaultsQuery(ctx, s.db, id)
 		if err != nil {
@@ -857,13 +848,6 @@ func (s *Store) listProjects(ctx context.Context, cursor projectCursor, limit in
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for i := range projects {
-		used, err := projectModelRunsUsed(ctx, s.db, projects[i].ProjectID)
-		if err != nil {
-			return nil, err
-		}
-		projects[i].ModelRunsUsed = used
-	}
 	return projects, nil
 }
 
@@ -871,6 +855,6 @@ func scanProject(row interface{ Scan(...any) error }) (Project, error) {
 	var project Project
 	err := row.Scan(&project.ProjectID, &project.Title, &project.DisplayName, &project.TemplateID, &project.Status,
 		&project.Revision, &project.CreatedAt, &project.Goal, &project.Deliverables, &project.DefaultTurnMode,
-		&project.MaxModelRuns, &project.MaxOutputTokens)
+		&project.MaxModelRuns, &project.MaxOutputTokens, &project.ModelRunsUsed)
 	return project, err
 }

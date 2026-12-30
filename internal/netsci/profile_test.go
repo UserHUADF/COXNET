@@ -1,4 +1,4 @@
-package workbench
+package netsci
 
 import (
 	"bytes"
@@ -20,16 +20,16 @@ func TestNetworkProfileCleaningAndDirectedProjection(t *testing.T) {
 		{true, []string{"有向", "重边 1", "E = 3", "密度 0.250000", "平均入度与出度均为 0.750000"}},
 		{false, []string{"无向", "重边 2", "E = 2", "密度 0.333333"}},
 	} {
-		profile, err := profileNetworkEdges(t.Context(), raw, tc.directed, true)
+		profile, err := Analyze(t.Context(), raw, tc.directed, Options{}, true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, s := range append(tc.want, "表头 1", "数据行 7", "无效行 2", "自环 1", "额外列 5", "N = 4", "平均度 1.000000", "最大度 2", "连通分量 2", "最大连通片 3", "孤立节点 1", "0.750000") {
-			if !strings.Contains(profile.card, s) {
-				t.Errorf("missing %q in %s", s, profile.card)
+			if !strings.Contains(profile.Card, s) {
+				t.Errorf("missing %q in %s", s, profile.Card)
 			}
 		}
-		if strings.Contains(profile.card+profile.baseline, "private") {
+		if strings.Contains(profile.Card+profile.Report, "private") {
 			t.Fatal("node label exposed")
 		}
 	}
@@ -42,32 +42,32 @@ func TestNetworkProfileDelimitersAndReproducibleBaseline(t *testing.T) {
 		"from to\n  c   x\nb   x\na x",
 		"x;a\nb;x\nx;c",
 	} {
-		profile, err := profileNetworkEdges(t.Context(), []byte(raw), false, true)
+		profile, err := Analyze(t.Context(), []byte(raw), false, Options{}, true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(profile.card, "N = 4") || !strings.Contains(profile.baseline, "| 初始度降序 | 1 | 1 | 0.250000 |") ||
-			!strings.Contains(profile.baseline, "2026") || !strings.Contains(profile.baseline, "100 次") {
-			t.Fatalf("unexpected star network: %s\n%s", profile.card, profile.baseline)
+		if !strings.Contains(profile.Card, "N = 4") || !strings.Contains(profile.Report, "| 初始度降序 | 1 | 1 | 0.250000 |") ||
+			!strings.Contains(profile.Report, "2026") || !strings.Contains(profile.Report, "100 次") {
+			t.Fatalf("unexpected star network: %s\n%s", profile.Card, profile.Report)
 		}
-		if first != "" && first != profile.baseline {
-			t.Errorf("row order or input format changed baseline: %s vs %s", first, profile.baseline)
+		if first != "" && first != profile.Report {
+			t.Errorf("row order or input format changed baseline: %s vs %s", first, profile.Report)
 		}
-		first = profile.baseline
+		first = profile.Report
 	}
 }
 
 func TestNetworkProfileWaitsForBaselineConfirmation(t *testing.T) {
 	raw := []byte("节点1,节点2\na,b\nb,c\nc,a\n")
-	profile, err := profileNetworkEdges(t.Context(), raw, false, false)
-	if err != nil || profile.baseline != "" || !strings.Contains(profile.card, "全局传递性 1.000000") {
-		t.Fatalf("before confirmation: %v %s %s", err, profile.card, profile.baseline)
+	profile, err := Analyze(t.Context(), raw, false, Options{}, false)
+	if err != nil || profile.Report != "" || !strings.Contains(profile.Card, "全局传递性 1.000000") {
+		t.Fatalf("before confirmation: %v %s %s", err, profile.Card, profile.Report)
 	}
-	confirmed, err := profileNetworkEdges(t.Context(), raw, false, true)
-	if err != nil || confirmed.card != profile.card || confirmed.baseline == "" {
-		t.Fatalf("after confirmation: %v %s %s", err, confirmed.card, confirmed.baseline)
+	confirmed, err := Analyze(t.Context(), raw, false, Options{}, true)
+	if err != nil || confirmed.Card != profile.Card || confirmed.Report == "" {
+		t.Fatalf("after confirmation: %v %s %s", err, confirmed.Card, confirmed.Report)
 	}
-	replay, err := profileNetworkEdges(t.Context(), raw, false, true)
+	replay, err := Analyze(t.Context(), raw, false, Options{}, true)
 	if err != nil || !reflect.DeepEqual(replay, confirmed) {
 		t.Errorf("baseline replay: %v %+v", err, replay)
 	}
@@ -75,30 +75,30 @@ func TestNetworkProfileWaitsForBaselineConfirmation(t *testing.T) {
 
 func TestNetworkProfileInvalidInputCancellationAndSize(t *testing.T) {
 	for _, raw := range []string{"", "# nothing\n", "src,dst\n", "from,to\na,\n,b", "\tB\textra", "x,x", "a,\xff", "b,c\x00"} {
-		if _, err := profileNetworkEdges(t.Context(), []byte(raw), true, true); err == nil {
+		if _, err := Analyze(t.Context(), []byte(raw), true, Options{}, true); err == nil {
 			t.Errorf("accepted invalid input %q", raw)
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := profileNetworkEdges(ctx, []byte("1,2"), true, true); !errors.Is(err, context.Canceled) {
+	if _, err := Analyze(ctx, []byte("1,2"), true, Options{}, true); !errors.Is(err, context.Canceled) {
 		t.Errorf("expected cancellation, got %v", err)
 	}
 	var raw bytes.Buffer
 	for i := range 20_000 {
 		fmt.Fprintf(&raw, "%d,%d\n", i, i+1)
 	}
-	profile, err := profileNetworkEdges(t.Context(), raw.Bytes(), false, true)
-	if err != nil || profile.BaselineEligible || profile.edges != nil || profile.names != nil || !strings.Contains(profile.card, "N = 20001") || !strings.Contains(profile.baseline, "跳过") {
-		t.Fatalf("large input: %s %s, %v", profile.card, profile.baseline, err)
+	profile, err := Analyze(t.Context(), raw.Bytes(), false, Options{}, true)
+	if err != nil || profile.Profile.BaselineEligible || profile.Removal != nil || profile.Null.Samples != nil || !strings.Contains(profile.Card, "N = 20001") || !strings.Contains(profile.Report, "跳过") {
+		t.Fatalf("large input: %s %s, %v", profile.Card, profile.Report, err)
 	}
 }
 
 func TestNetworkProfileWeightedTemporal(t *testing.T) {
 	raw := []byte("source,target,w,t\n\"private,a\",b,0.5,0\nb,\"private,a\",2,0\n\"private,a\",b,1.5,1\nb,c,4,1\nd,e,3,4\nf,f,2,100\n")
-	opt := networkOptions{WeightColumn: 3, TimeColumn: 4, TimeBins: 4}
+	opt := Options{WeightColumn: 3, TimeColumn: 4, TimeBins: 4}
 	for _, directed := range []bool{true, false} {
-		p, err := profileNetworkWithOptions(t.Context(), raw, directed, opt, true)
+		p, err := parse(t.Context(), raw, directed, opt)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,7 +110,7 @@ func TestNetworkProfileWeightedTemporal(t *testing.T) {
 			p.Events != 5 || p.TotalWeight != 11 || p.MaxStrength != 8 || p.Duplicates != 5-edges {
 			t.Fatalf("directed=%v, unexpected graph: %+v", directed, p)
 		}
-		want := []networkSnapshot{
+		want := []Snapshot{
 			{Index: 1, Start: "0", End: "1", Events: 2, Nodes: 2, Edges: firstWindowEdges, Largest: 2, Weight: 2.5},
 			{Index: 2, Start: "1", End: "2", Events: 2, Nodes: 3, Edges: 2, Largest: 3, Weight: 5.5, Retained: 1},
 			{Index: 3, Start: "2", End: "3"},
@@ -119,12 +119,12 @@ func TestNetworkProfileWeightedTemporal(t *testing.T) {
 		if !reflect.DeepEqual(p.Snapshots, want) {
 			t.Fatalf("unexpected windows: %+v", p.Snapshots)
 		}
-		preview, err := profileNetworkWithOptions(t.Context(), raw, directed, opt, false)
-		if err != nil || preview.names != nil || preview.edges != nil || preview.card != p.card || !reflect.DeepEqual(preview.networkSummary, p.networkSummary) {
+		preview, err := Analyze(t.Context(), raw, directed, opt, false)
+		if err != nil || preview.Removal != nil || preview.Report != "" || preview.Card != p.card || !reflect.DeepEqual(preview.Profile, p.Profile) {
 			t.Fatalf("inconsistent preview: %v %+v", err, preview)
 		}
-		body, err := json.Marshal(p)
-		if err != nil || strings.Contains(string(body)+p.card+p.baseline, "private") {
+		body, err := json.Marshal(preview.Profile)
+		if err != nil || strings.Contains(string(body)+preview.Card, "private") {
 			t.Fatalf("exposed raw labels or invalid JSON: %v", err)
 		}
 		for _, term := range []string{"总权重", "最大节点强度", "左闭右开", "与上窗共有", "弱连通"} {
@@ -141,13 +141,13 @@ func TestNetworkProfileTimeDelimiters(t *testing.T) {
 		"\"a a\" b 2026-01-01\nb  \"a a\" 2026-01-01\nc d 2026-01-07",
 		"a\tb\t2026-01-01\r\nb\ta\t2026-01-01T00:00:00Z\r\nc\td\t2026-01-07",
 	} {
-		p, err := profileNetworkWithOptions(t.Context(), []byte(raw), false, networkOptions{TimeColumn: 3}, false)
+		p, err := parse(t.Context(), []byte(raw), false, Options{TimeColumn: 3})
 		if err != nil || len(p.Snapshots) != 6 || p.TotalWeight != 2 || p.Events != 3 || p.Snapshots[0].Weight != 1 ||
 			p.Snapshots[0].Events != 2 || p.Snapshots[0].End != "2026-01-02T00:00:00Z" || p.Snapshots[5].Events != 1 {
 			t.Fatalf("input %q: %v %+v", raw, err, p)
 		}
 	}
-	p, err := profileNetworkWithOptions(t.Context(), []byte("a b 10\nb c 10"), true, networkOptions{TimeColumn: 3}, false)
+	p, err := parse(t.Context(), []byte("a b 10\nb c 10"), true, Options{TimeColumn: 3})
 	if err != nil || len(p.Snapshots) != 1 || p.Snapshots[0].Events != 2 || p.Snapshots[0].Nodes != 3 {
 		t.Fatalf("constant time input: %v %+v", err, p)
 	}
@@ -160,12 +160,12 @@ func TestNetworkProfileInvalidColumns(t *testing.T) {
 		"x,y,2,2026-01-01T00:00:00.1234567891Z", "x,y,2," + strings.Repeat("1", 129),
 	} {
 		raw := []byte("# comment\n\nsource,target,w,t\na,b,1,0\n" + row)
-		_, err := profileNetworkWithOptions(t.Context(), raw, true, networkOptions{WeightColumn: 3, TimeColumn: 4}, false)
+		_, err := parse(t.Context(), raw, true, Options{WeightColumn: 3, TimeColumn: 4})
 		if err == nil || !strings.Contains(err.Error(), "第 5 行") {
 			t.Errorf("expected line 5 error for %q, got %v", row, err)
 		}
 	}
-	if _, err := profileNetworkWithOptions(t.Context(), []byte("a,b,1e308\na,b,1e308"), true, networkOptions{WeightColumn: 3}, false); err == nil {
+	if _, err := parse(t.Context(), []byte("a,b,1e308\na,b,1e308"), true, Options{WeightColumn: 3}); err == nil {
 		t.Error("accepted overflowing weights")
 	}
 }
@@ -178,7 +178,7 @@ func TestNetworkProfileExactTimeBoundaries(t *testing.T) {
 		{"2024-01-01T00:00:00Z", "2025-01-01T00:00:00.000000001Z", "2026-01-02T00:00:00.000000002Z"},
 	} {
 		raw := []byte("a b " + tc.end + "\na c " + tc.middle + "\nb d " + tc.start)
-		p, err := profileNetworkWithOptions(t.Context(), raw, false, networkOptions{TimeColumn: 3, TimeBins: 2}, false)
+		p, err := parse(t.Context(), raw, false, Options{TimeColumn: 3, TimeBins: 2})
 		if err != nil || len(p.Snapshots) != 2 || p.Snapshots[0].Events != 1 || p.Snapshots[1].Events != 2 ||
 			p.Snapshots[0].Start != tc.start || p.Snapshots[1].Start != tc.middle || p.Snapshots[1].End != tc.end {
 			t.Errorf("incorrect time boundary for %+v: %v %+v", tc, err, p.Snapshots)
@@ -193,7 +193,7 @@ func BenchmarkNetworkProfileTemporal(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		p, err := profileNetworkWithOptions(b.Context(), data.Bytes(), false, networkOptions{TimeColumn: 3, TimeBins: 24}, false)
+		p, err := parse(b.Context(), data.Bytes(), false, Options{TimeColumn: 3, TimeBins: 24})
 		if err != nil || p.Events != 300_000 || len(p.Snapshots) != 24 || p.Snapshots[0].Events != 12_500 {
 			b.Fatalf("large table: %v %d events", err, p.Events)
 		}

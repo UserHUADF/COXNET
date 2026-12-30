@@ -1,10 +1,104 @@
 package workbench
 
 import (
+	"bytes"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"research-agent/internal/executor"
 )
+
+func TestWorkflowHITLLegacyAcknowledgementAndEventOrder(t *testing.T) {
+	ctx := t.Context()
+	store, id := transitionFixture(t, "experiment")
+	legacy := store.projectHITLFilePath(id)
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// An old checkpoint can have been acknowledged after the pause was emitted.
+	if err := appendProjectEvent(ctx, store.db, id, projectEventWorkflowCheckpoint, "old", "old pause",
+		map[string]any{"reason": "SMART_PAUSE", "smartPauseReason": SmartPauseClaimRefuted}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte(`{"mode":"step-by-step","smartPaused":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.GetProjectHITLState(ctx, id); err != nil || got.Mode != HITLModeStepByStep || got.SmartPaused {
+		t.Fatalf("legacy mode was not honored: %+v (%v)", got, err)
+	}
+	want, err := store.SaveProjectHITLMode(ctx, id, HITLModeGateAuto)
+	if err != nil || want.UpdatedAt == "" {
+		t.Fatalf("save mode: %+v (%v)", want, err)
+	}
+	if err := appendProjectEvent(ctx, store.db, id, projectEventWorkflowCheckpoint, "new", "ordinary checkpoint",
+		map[string]any{"status": workflowWaiting}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.GetProjectHITLState(ctx, id); err != nil || got != want {
+		t.Fatalf("legacy mode or unrelated checkpoint shadowed the newer event: %+v (%v)", got, err)
+	}
+	if _, err := store.SaveProjectHITLMode(ctx, "missing", HITLModeGateAuto); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("saving a mode on a missing project: %v", err)
+	}
+	if _, err := store.GetProjectHITLState(ctx, "missing"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("reading a mode on a missing project: %v", err)
+	}
+}
+
+func TestWorkflowHITLCheckpointSurvivesWorkspaceRestore(t *testing.T) {
+	ctx := t.Context()
+	store, id := transitionFixture(t, "experiment")
+	if _, err := store.SaveProjectHITLMode(ctx, id, HITLModeGateAuto); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.applyWorkflow(ctx, id, workflowStart, workflowRequest{RequestID: "start"}, true); err != nil {
+		t.Fatal(err)
+	}
+	task, err := store.claimQueuedTask(ctx, id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.finishTask(ctx, id, task, taskFailed, "failed", taskResult{repairExhausted: true}); err != nil {
+		t.Fatal(err)
+	}
+	want, err := store.GetProjectHITLState(ctx, id)
+	if err != nil || !want.SmartPaused || want.SmartPauseReason != SmartPauseRepairExhausted || want.SmartPauseMessage == "" {
+		t.Fatalf("missing pause: %+v (%v)", want, err)
+	}
+	var buf bytes.Buffer
+	if err := store.writeWorkspaceBackup(ctx, t.TempDir(), &buf); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "backup.zip")
+	if err := os.WriteFile(archive, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "restored")
+	if err := RestoreWorkspace(ctx, archive, dest); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Open(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if got, err := restored.GetProjectHITLState(ctx, id); err != nil || got != want {
+		t.Fatalf("restored pause: %+v (%v), want %+v", got, err, want)
+	}
+	cleared, err := restored.SaveProjectHITLMode(ctx, id, HITLModeGateAuto)
+	if err != nil || cleared.SmartPaused || cleared.SmartPauseMessage != "" || cleared.SmartPauseReason != "" {
+		t.Fatalf("failed to acknowledge pause: %+v (%v)", cleared, err)
+	}
+	if got, err := restored.GetProjectHITLState(ctx, id); err != nil || got != cleared {
+		t.Fatalf("acknowledgement not visible: %+v (%v)", got, err)
+	}
+	if run, err := restored.latestWorkflow(ctx, id); err != nil || run.Status != workflowPaused {
+		t.Fatalf("acknowledgement must not dispatch a task: %+v (%v)", run, err)
+	}
+}
 
 func TestGateAutoWorkflowBoundaries(t *testing.T) {
 	ctx := t.Context()
@@ -131,24 +225,27 @@ func TestLongTaskTrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	store.BeginTaskTrace("project", "task", "engine", "role")
+	store.BeginTaskTrace("project", "task", "claude-cli", "revision")
 	for i := 1; i <= 505; i++ {
 		if i == 501 {
-			store.BeginTaskTrace("project", "task", "second-engine", "second-role")
+			store.BeginTaskTrace("project", "task", "codex-cli", "blind_review")
 		}
-		store.AppendTaskTrace("project", "task", executor.ExecEvent{TurnNumber: i})
+		store.AppendTaskTrace("project", "task", executor.ExecEvent{Kind: executor.EventUsageDone, TurnNumber: i})
 	}
 	active, events := store.ReadTaskTraceSnapshot("project", "task")
 	if !active || len(events) != 500 || events[0].Seq != 6 || events[499].Seq != 505 {
 		t.Errorf("expected a rolling snapshot of events 6–505, active=%v count=%d", active, len(events))
 	}
 	store.EndTaskTrace("project", "task")
-	store.AppendTaskTrace("project", "task", executor.ExecEvent{TurnNumber: 506})
+	store.AppendTaskTrace("project", "task", executor.ExecEvent{Kind: executor.EventUsageDone, TurnNumber: 506})
 	active, events = store.ReadTaskTraceSnapshot("project", "task")
 	if active || len(events) != 505 {
 		t.Fatalf("expected complete history, active=%v count=%d", active, len(events))
 	}
-	if events[499].Engine != "engine" || events[499].Role != "role" || events[500].Engine != "second-engine" || events[500].Role != "second-role" {
+	if recent := store.traceHistory(t.Context(), "project", "task", true); len(recent) != 500 || recent[0].Seq != 6 || recent[499].Seq != 505 {
+		t.Fatalf("interactive history must match the last 500 live events, got %d", len(recent))
+	}
+	if events[499].Engine != "claude-cli" || events[499].Role != "revision" || events[500].Engine != "codex-cli" || events[500].Role != "blind_review" {
 		t.Errorf("wrong engine or role across calls: %+v", events[499:501])
 	}
 	for i, event := range events {

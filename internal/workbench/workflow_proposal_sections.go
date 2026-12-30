@@ -5,12 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"research-agent/internal/inference"
 )
-
-const firstProposalSection = 2
 
 var proposalSections = [...]struct {
 	key, title, focus string
@@ -27,31 +26,34 @@ var proposalSections = [...]struct {
 func sectionedProposalStages() []workflowStage {
 	stages := []workflowStage{
 		{key: "sources", title: "固定本轮文献"},
-		{key: "outline", title: "编制开题规划", prompt: proposalOutlinePrompt, checkpoint: true, acceptMarkdown: true},
+		{key: "outline", title: "编制开题规划", prompt: proposalOutlinePrompt, checkpoint: true, acceptMarkdown: true, dependsOn: []string{"sources"}},
 	}
+	sectionKeys := make([]string, 0, len(proposalSections))
 	for _, section := range proposalSections {
-		stages = append(stages, workflowStage{key: section.key, title: section.title, prompt: proposalSectionPrompt})
+		sectionKeys = append(sectionKeys, section.key)
+		stages = append(stages, workflowStage{key: section.key, title: section.title, prompt: proposalSectionPrompt, dependsOn: []string{"outline"}})
 	}
 	return append(stages,
-		workflowStage{key: "manuscript", title: "汇编开题报告"},
-		workflowStage{key: "defense", title: "准备开题答辩", prompt: proposalDefensePrompt, acceptMarkdown: true},
-		workflowStage{key: "check", title: "核对开题交付"},
+		workflowStage{key: "manuscript", title: "汇编开题报告", dependsOn: sectionKeys},
+		workflowStage{key: "defense", title: "准备开题答辩", prompt: proposalDefensePrompt, acceptMarkdown: true, dependsOn: []string{"outline"}},
+		workflowStage{key: "check", title: "核对开题交付", dependsOn: []string{"manuscript", "defense"}},
 	)
 }
 
-func (s *Store) sectionedProposalResult(ctx context.Context, model *inference.Client, project Project, task Task, stage workflowStage, input string, goals proposalTargets, sources []reviewSource) (taskResult, error) {
+func (s *Store) sectionedProposalResult(ctx context.Context, model *inference.Client, project Project, task Task, stages []workflowStage, input string, goals proposalTargets, sources []reviewSource) (taskResult, error) {
+	stage := stages[task.workflowStep]
+	sections, err := s.workflowSectionBodies(ctx, project.ProjectID, task, stages)
+	if err != nil {
+		return taskResult{}, err
+	}
 	if stage.key == "manuscript" {
-		return s.assembleProposal(ctx, project, task, sources)
+		return assembleProposal(project, sections, sources), nil
 	}
 	_, outline, err := s.workflowArtifact(ctx, project.ProjectID, task.workflowRunID, "outline")
 	if err != nil {
 		return taskResult{}, err
 	}
 	input += "\n\n已保存的开题规划\n" + outline
-	sections, err := s.currentProposalSections(ctx, project.ProjectID, task.workflowRunID, task.workflowStep)
-	if err != nil {
-		return taskResult{}, err
-	}
 	for _, markdown := range sections {
 		input += "\n\n已完成章节节选\n" + excerptRunes(markdown, 600)
 	}
@@ -97,55 +99,69 @@ func checkedWorkflowSection(markdown, title string, sources []reviewSource) (tas
 	return taskResult{markdown: "## " + title + "\n\n" + body + "\n"}, nil
 }
 
-func (s *Store) currentProposalSections(ctx context.Context, projectID, runID string, before int) ([]string, error) {
-	return s.workflowSectionBodies(ctx, projectID, runID, firstProposalSection, min(before, firstProposalSection+len(proposalSections)))
-}
-
-func (s *Store) workflowSectionBodies(ctx context.Context, projectID, runID string, first, end int) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT markdown FROM tasks WHERE project_id = ? AND workflow_run_id = ?
-		AND workflow_step >= ? AND workflow_step < ? AND status = 'SUCCEEDED' AND workflow_superseded = 0 ORDER BY workflow_step`,
-		projectID, runID, first, end)
+// For sectioned proposals and courses the manuscript depends on exactly the
+// section keys. A user can reorder sections and insert a defense between them.
+// Select by frozen key, retaining execution order and excluding stale versions.
+func (s *Store) workflowSectionBodies(ctx context.Context, projectID string, task Task, stages []workflowStage) ([]string, error) {
+	assembly := slices.IndexFunc(stages, func(stage workflowStage) bool { return stage.key == "manuscript" })
+	if assembly < 0 || len(stages[assembly].dependsOn) == 0 {
+		return nil, errWorkflowDependency
+	}
+	keys := stages[assembly].dependsOn
+	indices := make([]int, 0, len(keys))
+	for i, stage := range stages[:task.workflowStep] {
+		if slices.Contains(keys, stage.key) {
+			indices = append(indices, i)
+		}
+	}
+	if task.workflowStep == assembly && len(indices) != len(keys) {
+		return nil, errWorkflowDependency
+	}
+	if len(indices) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT workflow_step, markdown FROM tasks
+		WHERE project_id = ? AND workflow_run_id = ? AND workflow_step BETWEEN ? AND ?
+		AND status = 'SUCCEEDED' AND workflow_superseded = 0 ORDER BY workflow_step`,
+		projectID, task.workflowRunID, indices[0], indices[len(indices)-1])
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	sections := make([]string, 0, end-first)
+	sections := make([]string, 0, len(indices))
 	for rows.Next() {
+		var index int
 		var markdown string
-		if err := rows.Scan(&markdown); err != nil {
+		if err := rows.Scan(&index, &markdown); err != nil {
 			return nil, err
 		}
-		sections = append(sections, markdown)
+		if len(sections) < len(indices) && index == indices[len(sections)] {
+			sections = append(sections, markdown)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(sections) != end-first {
+	if len(sections) != len(indices) {
 		return nil, sql.ErrNoRows
 	}
 	return sections, nil
 }
 
-func (s *Store) assembleProposal(ctx context.Context, project Project, task Task, sources []reviewSource) (taskResult, error) {
-	sections, err := s.currentProposalSections(ctx, project.ProjectID, task.workflowRunID, task.workflowStep)
-	if err != nil {
-		return taskResult{}, err
-	}
+func assembleProposal(project Project, sections []string, sources []reviewSource) taskResult {
 	var manuscript strings.Builder
 	fmt.Fprintf(&manuscript, "# %s：开题报告\n\n", strings.Join(strings.Fields(project.Title), " "))
 	manuscript.WriteString(strings.Join(sections, "\n"))
 	manuscript.WriteByte('\n')
 	appendCitedWorkflowReferences(&manuscript, sections, sources)
-	return taskResult{markdown: manuscript.String()}, nil
+	return taskResult{markdown: manuscript.String()}
 }
 
 func appendCitedWorkflowReferences(manuscript *strings.Builder, sections []string, sources []reviewSource) {
 	cited := make(map[string]bool)
 	for _, markdown := range sections {
-		for _, line := range proposalLines(markdown) {
-			for _, match := range reviewCitation.FindAllStringSubmatch(line, -1) {
-				cited[match[1]] = true
-			}
+		for _, key := range extractCitationKeysFromLine(stripMarkdownCode(markdown)) {
+			cited[key] = true
 		}
 	}
 	manuscript.WriteString("## 参考文献\n\n")

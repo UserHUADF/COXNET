@@ -303,8 +303,7 @@ func (s *Store) handleCreateProject(model *inference.Client, models workflowMode
 			return
 		}
 		// A replay can return the stored run even when its original model connection is unavailable.
-		if run != nil && run.Status == taskQueued && (execReady || (model != nil &&
-			(run.modelConnection == "" || run.modelConnection == model.ConnectionFingerprint()))) {
+		if created && run != nil && run.Status == taskQueued {
 			s.kickTaskQueue(project.ProjectID, model)
 		}
 		resp := createProjectResponse{Project: project, WorkflowRun: run}

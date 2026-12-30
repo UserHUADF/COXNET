@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -95,8 +96,14 @@ func TestWorkspaceCacheRefusesLinkedDirectory(t *testing.T) {
 	if err := os.WriteFile(preserved, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("preserved", filepath.Join(workspace, softwarePDFCacheDirectory)); err != nil {
-		t.Skipf("directory symlinks unavailable: %v", err)
+	cache := filepath.Join(workspace, softwarePDFCacheDirectory)
+	if err := os.Symlink("preserved", cache); err != nil {
+		if runtime.GOOS != "windows" {
+			t.Skipf("directory symlinks unavailable: %v", err)
+		}
+		if err := testDirectoryLink(sibling, cache); err != nil {
+			t.Fatalf("create directory junction for PDF cache: %v", err)
+		}
 	}
 	if _, err := store.softwarePDFCacheUsage(t.Context(), true); err == nil {
 		t.Fatal("clear accepted a linked cache directory")

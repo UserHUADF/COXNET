@@ -713,6 +713,10 @@ func TestProjectArchiveReorderedArtifactsRoundtripAndReplayConflict(t *testing.T
 	if err != nil || prior.Status != "IMPORTED" || prior.RunID == "" {
 		t.Fatalf("expected imported workflow history, got %+v (%v)", prior, err)
 	}
+	if strings.Join(prior.StepOrder, ",") != "scope,checklist,plan" ||
+		prior.Steps[1].Key != "checklist" || prior.Steps[2].Key != "plan" {
+		t.Fatalf("archive did not preserve the recorded step order: %+v", prior)
+	}
 	if _, applied, err := store.applyWorkflow(ctx, imported.Project.ProjectID, workflowRerun, workflowRequest{
 		RequestID: "imported-rerun", RunID: prior.RunID, ExpectedRevision: prior.Revision, StepKey: "scope",
 	}, true); applied || err != errWorkflowState {

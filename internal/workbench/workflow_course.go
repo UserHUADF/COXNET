@@ -11,8 +11,6 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-
-	"research-agent/internal/inference"
 )
 
 const (
@@ -135,50 +133,48 @@ var courseSections = map[string][]courseSection{
 }
 
 func courseStages(key string) []workflowStage {
+	var outlineDeps []string
 	var stages []workflowStage
 	if key == courseReportWorkflow {
+		outlineDeps = []string{"facts"}
 		stages = append(stages, workflowStage{key: "facts", title: "梳理材料与事实", prompt: courseFactsPrompt})
 	}
-	stages = append(stages, workflowStage{key: "outline", title: "编制课程写作规划", prompt: courseOutlinePrompt, checkpoint: true, acceptMarkdown: true})
+	stages = append(stages, workflowStage{key: "outline", title: "编制课程写作规划", prompt: courseOutlinePrompt, checkpoint: true, acceptMarkdown: true, dependsOn: outlineDeps})
+	sectionKeys := make([]string, 0, len(courseSections[key]))
 	for _, section := range courseSections[key] {
-		stages = append(stages, workflowStage{key: section.key, title: section.title, prompt: courseSectionPrompt})
+		sectionKeys = append(sectionKeys, section.key)
+		stages = append(stages, workflowStage{key: section.key, title: section.title, prompt: courseSectionPrompt, dependsOn: []string{"outline"}})
 	}
 	return append(stages,
-		workflowStage{key: "manuscript", title: "汇编课程稿件"},
-		workflowStage{key: "check", title: "核对课程交付"},
+		workflowStage{key: "manuscript", title: "汇编课程稿件", dependsOn: sectionKeys},
+		workflowStage{key: "check", title: "核对课程交付", dependsOn: []string{"manuscript"}},
 	)
 }
 
-func (s *Store) generateCourseStep(ctx context.Context, model *inference.Client, project Project, task Task, key, input, evidence, options string) (taskResult, error) {
+func (s *Store) generateCourseStep(ctx context.Context, w *workflowExecution) (taskResult, error) {
 	var settings courseSettings
-	if err := json.Unmarshal([]byte(options), &settings); err != nil {
+	if err := json.Unmarshal([]byte(w.options), &settings); err != nil {
 		return taskResult{}, err
 	}
-	var sources []reviewSource
-	if err := json.Unmarshal([]byte(evidence), &sources); err != nil {
-		return taskResult{}, err
-	}
-	stages, sections := workflowStagesForRun(key, options), courseSections[key]
-	stage := stages[task.workflowStep]
-	// The final two steps compile and check the preceding section artifacts.
-	firstSection := len(stages) - len(sections) - 2
-	switch stage.key {
+	sections := courseSections[w.key]
+	input := w.input
+	switch w.stage.key {
 	case "manuscript":
-		parts, err := s.workflowSectionBodies(ctx, project.ProjectID, task.workflowRunID, firstSection, task.workflowStep)
+		parts, err := s.workflowSectionBodies(ctx, w.project.ProjectID, w.task, w.stages)
 		if err != nil {
 			return taskResult{}, err
 		}
 		var manuscript strings.Builder
-		template, _ := projectTemplateFor(project.TemplateID)
-		fmt.Fprintf(&manuscript, "# %s：%s\n\n", strings.Join(strings.Fields(project.Title), " "), template.Label)
+		template, _ := projectTemplateFor(w.project.TemplateID)
+		fmt.Fprintf(&manuscript, "# %s：%s\n\n", strings.Join(strings.Fields(w.project.Title), " "), template.Label)
 		for _, part := range parts {
 			manuscript.WriteString(part)
 			manuscript.WriteByte('\n')
 		}
-		appendCitedWorkflowReferences(&manuscript, parts, sources)
+		appendCitedWorkflowReferences(&manuscript, parts, w.sources)
 		return taskResult{markdown: manuscript.String()}, nil
 	case "check":
-		_, manuscript, err := s.workflowArtifact(ctx, project.ProjectID, task.workflowRunID, "manuscript")
+		_, manuscript, err := s.workflowArtifact(ctx, w.project.ProjectID, w.task.workflowRunID, "manuscript")
 		if err != nil {
 			return taskResult{}, err
 		}
@@ -193,37 +189,37 @@ func (s *Store) generateCourseStep(ctx context.Context, model *inference.Client,
 		Settings  courseOptions         `json:"course"`
 		Materials []turnMaterialExcerpt `json:"materials"`
 		Sources   []reviewSource        `json:"sources"`
-	}{settings.courseOptions, materials, sources})
+	}{settings.courseOptions, materials, w.sources})
 	if err != nil {
 		return taskResult{}, err
 	}
 	input += "\n\n本轮固定的课程写作输入（JSON）\n" + string(payload)
-	if len(sources) == 0 {
+	if len(w.sources) == 0 {
 		input += "\n（注意：本轮已核验文献清单为空，严禁在正文中输出任何 [@...] 形式的引用键或占位符；缺失文献请直接写「待补」。）"
 	}
-	if key == courseReportWorkflow && stage.key != "facts" {
-		_, facts, err := s.workflowArtifact(ctx, project.ProjectID, task.workflowRunID, "facts")
+	if w.key == courseReportWorkflow && w.stage.key != "facts" {
+		_, facts, err := s.workflowArtifact(ctx, w.project.ProjectID, w.task.workflowRunID, "facts")
 		if err != nil {
 			return taskResult{}, err
 		}
 		input += "\n\n已保存的材料核对节选\n" + excerptRunes(facts, 2400)
 	}
-	if task.workflowStep < firstSection {
-		markdown, err := streamTaskMarkdown(ctx, model, stage.prompt, input)
+	if w.stage.key == "facts" || w.stage.key == "outline" {
+		markdown, err := streamTaskMarkdown(ctx, w.model, w.stage.prompt, input)
 		if err != nil {
 			return taskResult{}, err
 		}
-		if err := checkWorkflowCitations(markdown, sources, false); err != nil {
+		if err := checkWorkflowCitations(markdown, w.sources, false); err != nil {
 			return taskResult{}, workflowOutputError{err}
 		}
 		return taskResult{markdown: markdown}, nil
 	}
-	_, outline, err := s.workflowArtifact(ctx, project.ProjectID, task.workflowRunID, "outline")
+	_, outline, err := s.workflowArtifact(ctx, w.project.ProjectID, w.task.workflowRunID, "outline")
 	if err != nil {
 		return taskResult{}, err
 	}
 	input += "\n\n已保存的课程写作规划\n" + outline
-	previous, err := s.workflowSectionBodies(ctx, project.ProjectID, task.workflowRunID, firstSection, task.workflowStep)
+	previous, err := s.workflowSectionBodies(ctx, w.project.ProjectID, w.task, w.stages)
 	if err != nil {
 		return taskResult{}, err
 	}
@@ -232,18 +228,18 @@ func (s *Store) generateCourseStep(ctx context.Context, model *inference.Client,
 	}
 	var section courseSection
 	for _, candidate := range sections {
-		if candidate.key == stage.key {
+		if candidate.key == w.stage.key {
 			section = candidate
 			break
 		}
 	}
 	goal := settings.TargetCharacters * section.share / 100
 	input += fmt.Sprintf("\n\n本节标题：%s\n本节目标字数：%d\n本节写作要点：%s", section.title, goal, section.focus)
-	markdown, err := streamTaskMarkdownWithBudget(ctx, model, stage.prompt, input, 2*goal+512)
+	markdown, err := streamTaskMarkdownWithBudget(ctx, w.model, w.stage.prompt, input, 2*goal+512)
 	if err != nil {
 		return taskResult{}, err
 	}
-	return checkedWorkflowSection(markdown, section.title, sources)
+	return checkedWorkflowSection(markdown, section.title, w.sources)
 }
 
 func courseDeliveryCheck(manuscript string, settings courseSettings, sections []courseSection) string {
@@ -263,7 +259,7 @@ func courseDeliveryCheck(manuscript string, settings courseSettings, sections []
 		if inReferences {
 			continue
 		}
-		for _, runeValue := range reviewCitation.ReplaceAllString(text, "") {
+		for _, runeValue := range maskWorkflowCitations(text) {
 			if unicode.IsLetter(runeValue) || unicode.IsNumber(runeValue) {
 				characters++
 			}

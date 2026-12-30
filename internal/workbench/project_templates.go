@@ -15,10 +15,37 @@ type projectTemplate struct {
 
 type projectTemplateStep struct {
 	workflowStepDefinition
-	Checkpoint     string `json:"checkpoint,omitempty"`
-	Optional       bool   `json:"optional"`
-	AcceptMarkdown bool   `json:"acceptMarkdown"`
-	RequiresModel  bool   `json:"requiresModel"`
+	Checkpoint     string   `json:"checkpoint,omitempty"`
+	Optional       bool     `json:"optional"`
+	AcceptMarkdown bool     `json:"acceptMarkdown"`
+	RequiresModel  bool     `json:"requiresModel"`
+	DependsOn      []string `json:"dependsOn,omitempty"`
+}
+
+// Keep the catalog, launch preview and persisted runs on the same public
+// contract. Prompts stay server-side. Keys remain stable under reordering.
+func (stage workflowStage) describe(workflow string) projectTemplateStep {
+	step := projectTemplateStep{
+		workflowStepDefinition: workflowStepDefinition{Key: stage.key, Title: stage.title},
+		Optional:               stage.optional, AcceptMarkdown: stage.acceptMarkdown,
+		RequiresModel: stage.prompt != "", DependsOn: stage.dependsOn,
+	}
+	switch {
+	case workflow == topicWorkflow && stage.key == "shortlist":
+		step.Checkpoint = "choose-topic"
+	case stage.checkpoint:
+		step.Checkpoint = "confirm"
+	}
+	return step
+}
+
+func describeWorkflow(key string) []projectTemplateStep {
+	stages := workflowStages[key]
+	steps := make([]projectTemplateStep, len(stages))
+	for i, stage := range stages {
+		steps[i] = stage.describe(key)
+	}
+	return steps
 }
 
 type projectTemplateDefaults struct {
@@ -142,8 +169,7 @@ func projectWorkflowKey(id string) string {
 func listProjectTemplates(w http.ResponseWriter, _ *http.Request) {
 	items := make([]projectTemplate, 0, len(projectTemplates))
 	for _, template := range projectTemplates {
-		stages := workflowStages[template.Revision]
-		template.Steps = make([]projectTemplateStep, 0, len(stages))
+		template.Steps = describeWorkflow(template.Revision)
 		if template.Kind == "workflow" {
 			template.Defaults.Checkpoints = new(defaultTemplateCheckpoints(template.Revision))
 			template.Defaults.MaxStepRetries = defaultMaxStepRetries
@@ -157,17 +183,6 @@ func listProjectTemplates(w http.ResponseWriter, _ *http.Request) {
 			template.Defaults.Course = &defaults
 		case template.ID == "math_modeling":
 			template.Defaults.Contests = allMathModelingContests()
-		}
-		for index, stage := range stages {
-			step := projectTemplateStep{workflowStepDefinition: workflowStepDefinition{Key: stage.key, Title: stage.title},
-				Optional: stage.optional, AcceptMarkdown: stage.acceptMarkdown, RequiresModel: stage.prompt != ""}
-			switch {
-			case template.Revision == topicWorkflow && index == topicShortlistStep:
-				step.Checkpoint = "choose-topic"
-			case stage.checkpoint:
-				step.Checkpoint = "confirm"
-			}
-			template.Steps = append(template.Steps, step)
 		}
 		items = append(items, template)
 	}

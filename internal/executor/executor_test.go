@@ -162,6 +162,11 @@ func TestSandboxDuplicateRunDoesNotReplaceActiveWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := first.Cleanup(); err != nil {
+			t.Error(err)
+		}
+	})
 	marker := filepath.Join(first.WorkDir, "in-progress")
 	if err := os.WriteFile(marker, []byte("active"), 0o600); err != nil {
 		t.Fatal(err)

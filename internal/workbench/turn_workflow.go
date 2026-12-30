@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
 	"research-agent/internal/executor"
 )
@@ -75,18 +76,34 @@ func (s *Store) workflowProposalOptions(ctx context.Context, project Project, mo
 		return nil, nil
 	}
 	stages := workflowStages[key]
+	var skipped []string
 	if action == workflowContinue {
 		stages = workflowStagesForRun(key, run.optionsJSON)
+		skipped = run.SkippedSteps
 	}
-	steps := make([]workflowStepDefinition, 0, len(stages)-start)
-	for _, stage := range stages[start:] {
-		steps = append(steps, workflowStepDefinition{Key: stage.key, Title: stage.title})
+	steps := workflowProposalSteps(stages, start, skipped)
+	if len(steps) == 0 {
+		return nil, nil
 	}
 	return &workflowProposalRecord{
 		turnWorkflowProposal: turnWorkflowProposal{Action: action, Steps: steps, Checkpoints: checkpoints,
 			ConfirmEachStep: mode == turnModeConfirmAll, Status: workflowProposed},
 		WorkflowKey: key, BaseRunID: run.RunID, BaseRevision: run.Revision,
 	}, nil
+}
+
+// Advertise only reachable steps. A historical order may have a valid prefix
+// even when a later step cannot run under the current prerequisites.
+func workflowProposalSteps(stages []workflowStage, start int, skipped []string) []workflowStepDefinition {
+	var steps []workflowStepDefinition
+	for i := nextWorkflowStep(stages, skipped, start); i < len(stages); i = nextWorkflowStep(stages, skipped, i+1) {
+		if !hasOrderedDependencies(stages, i) {
+			break
+		}
+		stage := stages[i]
+		steps = append(steps, workflowStepDefinition{Key: stage.key, Title: stage.title})
+	}
+	return steps
 }
 
 func (p *workflowProposalRecord) runnableSteps() []workflowStepDefinition {
@@ -118,10 +135,8 @@ func (c conversation) changeWorkflowProposal(confirm bool) http.HandlerFunc {
 			writeError(w, http.StatusNotFound, "NOT_FOUND", "该项目下没有这项工作流建议。")
 		case errors.Is(err, errWorkflowProposalStale):
 			writeError(w, http.StatusConflict, "WORKFLOW_PROPOSAL_STALE", "工作流已有更新。请根据当前步骤重新提出建议。")
-		case errors.Is(err, errReviewSources):
-			writeError(w, http.StatusUnprocessableEntity, "SOURCE_REQUIRED", "请先在项目文献库核验并保存文献。")
 		case err != nil:
-			writeTaskError(w, "apply workflow proposal", err)
+			writeWorkflowError(w, "apply workflow proposal", err)
 		default:
 			if queued {
 				c.store.kickTaskQueue(projectID, c.model)
@@ -172,6 +187,33 @@ func (s *Store) applyWorkflowProposal(ctx context.Context, projectID, turnID str
 	return record.turnWorkflowProposal, queued, tx.Commit()
 }
 
+func (record *workflowProposalRecord) validateContinuation(latest WorkflowRun, automatic bool) error {
+	stages := workflowStagesForRun(latest.WorkflowKey, latest.optionsJSON)
+	if !hasOrderedDependencies(stages, latest.step) {
+		return errWorkflowHistoricalOrder
+	}
+	// A previous release could offer steps that had been omitted at launch.
+	// Require a fresh proposal before running a different set of steps.
+	available := workflowProposalSteps(stages, latest.step, latest.SkippedSteps)
+	n := len(record.Steps)
+	if n == 0 || n > len(available) || available[n-1].Key != record.Scope.EndStep ||
+		!slices.EqualFunc(available[:n], record.Steps, func(a, b workflowStepDefinition) bool { return a.Key == b.Key }) {
+		return errWorkflowProposalStale
+	}
+	if automatic {
+		for i := latest.step - 1; i >= 0; i-- {
+			if latest.Steps[i].Status == workflowStepSkipped {
+				continue
+			}
+			if stages[i].checkpoint {
+				return errWorkflowCheckpoint
+			}
+			break
+		}
+	}
+	return nil
+}
+
 func confirmWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, turnID string, record *workflowProposalRecord, models workflowModels, automatic, execReady bool) (bool, error) {
 	latest, err := readWorkflow(ctx, tx, projectID, "")
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -180,9 +222,10 @@ func confirmWorkflowInTx(ctx context.Context, tx *sql.Tx, projectID, turnID stri
 	if latest.RunID != record.BaseRunID || latest.Revision != record.BaseRevision {
 		return false, errWorkflowProposalStale
 	}
-	if automatic && record.Action == workflowContinue && latest.step > 0 &&
-		workflowStagesForRun(latest.WorkflowKey, latest.optionsJSON)[latest.step-1].checkpoint {
-		return false, errWorkflowCheckpoint
+	if record.Action == workflowContinue {
+		if err := record.validateContinuation(latest, automatic); err != nil {
+			return false, err
+		}
 	}
 	req := workflowRequest{RequestID: rand.Text(), ThroughStep: record.Scope.EndStep, Checkpoints: new(record.Checkpoints),
 		sourceTurnID: turnID, workflowKey: record.WorkflowKey, models: models}
@@ -217,7 +260,7 @@ func dispatchTurnWorkflow(ctx context.Context, tx *sql.Tx, turnID string, record
 		record.Message = "请核对上一步成果，再确认从当前检查点继续。"
 	case errors.Is(err, errWorkflowProposalStale):
 		record.Message = "工作流已有更新，请根据当前步骤重新提出建议。"
-	case errors.Is(err, errWorkflowModelConnection):
+	case errors.Is(err, errWorkflowModelConnection), errors.Is(err, errWorkflowHistoricalOrder):
 		record.Message = err.Error()
 	case errors.Is(err, errModelRunBudgetExceeded):
 		record.Message = "该项目已达到单项目模型调用次数上限，请在项目管理中调高上限后确认运行。"

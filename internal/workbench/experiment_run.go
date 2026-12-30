@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"research-agent/internal/executor"
 	"research-agent/internal/inference"
 )
 
@@ -26,6 +25,9 @@ func (s *Store) workflowContext(ctx context.Context, task Task, stages []workflo
 		if err := rows.Scan(&stage, &markdown); err != nil {
 			return "", err
 		}
+		if stage < 0 || stage >= len(stages) {
+			return "", errWorkflowStep
+		}
 		fmt.Fprintf(&previous, "\n\n--- %s ---\n%s", stages[stage].title, markdown)
 	}
 	return previous.String(), rows.Err()
@@ -35,124 +37,49 @@ type workflowOutputError struct{ err error }
 
 func (e workflowOutputError) Error() string { return e.err.Error() }
 
-func (s *Store) generateWorkflowResult(ctx context.Context, model *inference.Client, project Project, task Task) (taskResult, error) {
-	projectID := project.ProjectID
-	var key, evidence, options, sourceTurnID string
-	var modelName, reasoningEffort, connection, stepModelsJSON string
-	var selectedNumber int
-	if err := s.db.QueryRowContext(ctx, `SELECT workflow_key, evidence_json, options_json, selected_topic_number,
-		COALESCE(range_source_turn_id, ''), model_name, reasoning_effort, model_connection, step_models_json, project_title
-		FROM workflow_runs WHERE run_id = ?`, task.workflowRunID).
-		Scan(&key, &evidence, &options, &selectedNumber, &sourceTurnID, &modelName, &reasoningEffort, &connection, &stepModelsJSON, &project.Title); err != nil {
-		return taskResult{}, err
-	}
-	input := researchTaskInput(project, task.Instruction)
-	stages := workflowStagesForRun(key, options)
-	stage := stages[task.workflowStep]
-	if scope := execScopeFromContext(ctx); scope != nil {
-		scope.stepKey = stage.key
-		var langOpt struct {
-			Language string `json:"language"`
-		}
-		if json.Unmarshal([]byte(options), &langOpt) == nil && strings.TrimSpace(langOpt.Language) != "" {
-			scope.language = strings.TrimSpace(langOpt.Language)
-		}
-	}
-	var stepModels workflowStepModels
-	if err := json.Unmarshal([]byte(stepModelsJSON), &stepModels); err != nil {
-		return taskResult{}, err
-	}
-	if selected, ok := stepModels[stage.key]; ok {
-		modelName, reasoningEffort = selected.Model, selected.ReasoningEffort
-	}
-	execReady := s.IsExecutorRoleConfigured(ctx, projectID, executor.RoleWorkflowExecute)
-	if !execReady && model != nil {
-		if modelName != "" {
-			if connection != model.ConnectionFingerprint() {
-				return taskResult{}, workflowOutputError{errWorkflowModelConnection}
-			}
-			model = model.ForModel(modelName, reasoningEffort)
-		}
-		if project.MaxOutputTokens > 0 {
-			model = model.WithMaxOutputTokens(project.MaxOutputTokens)
-		}
-	}
-	if sourceTurnID != "" {
-		source, err := s.taskTurnContext(ctx, projectID, sourceTurnID)
-		if err != nil {
-			return taskResult{}, err
-		}
-		input += source
-	}
-	if evidenceContext := formatWorkflowEvidenceTasksContext(options); evidenceContext != "" {
-		input += evidenceContext
-	}
-	if key == topicWorkflow {
-		return s.generateTopicStep(ctx, model, task, input, evidence, options, selectedNumber)
-	}
-	if isCourseWorkflow(key) {
-		return s.generateCourseStep(ctx, model, project, task, key, input, evidence, options)
-	}
-	if isSoftwareRegistrationWorkflow(key) {
-		return s.generateSoftwareRegistrationStep(ctx, model, project, task, stage, input, options)
-	}
-	if isPatentWorkflow(key) {
-		return s.generatePatentStep(ctx, model, project, task, key, input, options)
-	}
-	if key == networkPaperWorkflow {
-		return s.generateNetworkPaperStep(ctx, model, project.ProjectID, task, stages, input, evidence, options)
-	}
-	if isExpandedWorkflow(key) {
-		return s.generateExpandedWorkflowStep(ctx, model, project, task, key, input, evidence, options)
-	}
-	var sources []reviewSource
+func (s *Store) generateWritingStep(ctx context.Context, w *workflowExecution) (taskResult, error) {
+	input := w.input
 	first := 0
-	usesLiterature := key == reviewWorkflow || key == paperWorkflow || isProposalWorkflow(key)
-	if key == paperWorkflow {
-		if stage.key == "structure" {
-			_, manuscript, err := s.workflowArtifact(ctx, projectID, task.workflowRunID, "manuscript")
+	usesLiterature := workflowUsesLiterature(w.key)
+	if w.key == paperWorkflow {
+		if w.stage.key == "structure" {
+			_, manuscript, err := s.workflowArtifact(ctx, w.project.ProjectID, w.task.workflowRunID, "manuscript")
 			if err != nil {
 				return taskResult{}, err
 			}
 			return taskResult{markdown: paperCheck(manuscript)}, nil
 		}
-		input += "\n\n本轮写作设置（JSON）：\n" + options
+		input += "\n\n本轮写作设置（JSON）：\n" + w.options
 	}
 	if usesLiterature {
-		if err := json.Unmarshal([]byte(evidence), &sources); err != nil {
-			return taskResult{}, err
+		if w.stage.key == "sources" {
+			return taskResult{markdown: reviewSourcesMarkdown(w.sources)}, nil
 		}
-		if stage.key == "sources" {
-			return taskResult{markdown: reviewSourcesMarkdown(sources)}, nil
-		}
-		input += "\n\n本轮固定的文献元数据（JSON）：\n" + evidence
-		if len(sources) == 0 {
-			input += "\n（注意：本轮已核验文献清单为空，严禁在正文中输出任何 [@...] 形式的引用键或占位符；缺失文献请直接写「待补」或 TODO。）"
-		}
-		if key != paperWorkflow {
+		input += w.literatureContext()
+		if w.key != paperWorkflow {
 			first = 1
 		}
 	}
-	if isProposalWorkflow(key) {
-		input += "\n\n本轮开题设置（JSON）：\n" + options
-		if stage.key == "check" || (key == proposalWorkflow && stage.key != "sources" && stage.key != "outline") {
+	if isProposalWorkflow(w.key) {
+		input += "\n\n本轮开题设置（JSON）：\n" + w.options
+		if w.stage.key == "check" || (w.key == proposalWorkflow && w.stage.key != "sources" && w.stage.key != "outline") {
 			var goals proposalTargets
-			if err := json.Unmarshal([]byte(options), &goals); err != nil {
+			if err := json.Unmarshal([]byte(w.options), &goals); err != nil {
 				return taskResult{}, err
 			}
-			if stage.key == "check" {
-				return s.checkProposal(ctx, projectID, task.workflowRunID, goals, sources)
+			if w.stage.key == "check" {
+				return s.checkProposal(ctx, w.project.ProjectID, w.task.workflowRunID, goals, w.sources)
 			}
-			return s.sectionedProposalResult(ctx, model, project, task, stage, input, goals, sources)
+			return s.sectionedProposalResult(ctx, w.model, w.project, w.task, w.stages, input, goals, w.sources)
 		}
 	}
-	previous, err := s.workflowContext(ctx, task, stages, first)
+	previous, err := s.workflowContext(ctx, w.task, w.stages, first)
 	if err != nil {
 		return taskResult{}, err
 	}
-	markdown, err := streamTaskMarkdown(ctx, model, stage.prompt, input+previous)
+	markdown, err := streamTaskMarkdown(ctx, w.model, w.stage.prompt, input+previous)
 	if err == nil && usesLiterature {
-		if invalid := checkWorkflowCitations(markdown, sources, key == reviewWorkflow); invalid != nil {
+		if invalid := checkWorkflowCitations(markdown, w.sources, w.key == reviewWorkflow); invalid != nil {
 			return taskResult{}, workflowOutputError{invalid}
 		}
 	}

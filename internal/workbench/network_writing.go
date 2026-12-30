@@ -2,7 +2,6 @@ package workbench
 
 import (
 	_ "embed"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -55,29 +54,10 @@ var (
 	networkReferencesHeading = regexp.MustCompile(`(?m)^#{1,6}[ \t]+[0-9.、 \t]*(参考文献|references|bibliography)[ \t#]*\r?$`)
 	networkResultsHeading    = regexp.MustCompile(`(?m)^#{2,6}[ \t]+.*(结果|理论分析|主要定理|results|findings|theoretical analysis|theorems)`)
 	networkDiscussionHeading = regexp.MustCompile(`(?m)^#{2,6}[ \t]+.*(讨论|discussion)`)
-	networkCitationMarker    = regexp.MustCompile(`(?i)\[\s*(?:-?@|cite\s*:)|\[[^\[\]\n]*\s-?@[a-z0-9]|\\cite[pt]?\b`)
 )
 
-// Apply the final paper checker's citation syntax to generated and imported steps alike.
 func checkNetworkCitations(markdown string, sources []reviewSource) error {
-	clean := stripMarkdownCode(markdown)
-	allowed := make(map[string]bool, len(sources))
-	for _, source := range sources {
-		allowed[source.Key] = true
-	}
-	for _, key := range extractCitationKeysFromLine(clean) {
-		if !allowed[key] {
-			return errors.New("阶段内容引用了本轮来源清单之外的文献键。")
-		}
-	}
-	// A remaining citation marker was not parsed, so its keys were never checked.
-	for _, pattern := range []*regexp.Regexp{citeBracketAtPattern, citeColonPattern, citeLatexPattern} {
-		clean = pattern.ReplaceAllString(clean, "#") // Never form a valid outer group from nested citations.
-	}
-	if networkCitationMarker.MatchString(clean) {
-		return errors.New(`引用格式无法核验。请使用本轮文献键，按 [@ref-a; @ref-b]、[cite:ref-a,ref-b] 或 \cite{ref-a,ref-b} 引用，页码写在引用外。`)
-	}
-	return nil
+	return checkWorkflowCitations(markdown, sources, false)
 }
 
 func networkPaperCheck(manuscript string, sources []reviewSource, hasDataset, hasExperiment bool) string {

@@ -153,12 +153,12 @@ func proposalCheck(manuscript, defense string, goals proposalTargets, sources []
 		if inReferences {
 			continue
 		}
-		for _, match := range reviewCitation.FindAllStringSubmatch(text, -1) {
-			if available[match[1]] {
-				citations[match[1]] = true
+		for _, key := range extractCitationKeysFromLine(text) {
+			if available[key] {
+				citations[key] = true
 			}
 		}
-		for _, r := range reviewCitation.ReplaceAllString(text, "") {
+		for _, r := range maskWorkflowCitations(text) {
 			if unicode.IsLetter(r) || unicode.IsNumber(r) {
 				characters++
 			}
@@ -205,21 +205,10 @@ func proposalShortfall(actual, target int) string {
 
 func proposalLines(source string) iter.Seq2[int, string] {
 	return func(yield func(int, string) bool) {
-		var fence string
 		line := 0
-		for raw := range strings.SplitSeq(source, "\n") {
+		for raw := range strings.SplitSeq(stripMarkdownCode(source), "\n") {
 			line++
-			text := strings.TrimSpace(raw)
-			if strings.HasPrefix(text, "```") || strings.HasPrefix(text, "~~~") {
-				marker := text[:3]
-				if fence == "" {
-					fence = marker
-				} else if marker == fence && strings.Trim(text, marker[:1]) == "" {
-					fence = ""
-				}
-				continue
-			}
-			if fence == "" && text != "" && !yield(line, text) {
+			if text := strings.TrimSpace(raw); text != "" && !yield(line, text) {
 				return
 			}
 		}

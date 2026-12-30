@@ -1,8 +1,9 @@
-package workbench
+package netsci
 
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
@@ -11,7 +12,7 @@ import (
 )
 
 // Rank endpoints by label so ties and seeded samples are independent of file order.
-func orderedNetworkEdges(names []string, edges []networkEdge, directed bool) []networkEdge {
+func orderedEdges(names []string, edges []edge, directed bool) []edge {
 	ids := make([]int, len(names))
 	for i := range ids {
 		ids[i] = i
@@ -29,7 +30,7 @@ func orderedNetworkEdges(names []string, edges []networkEdge, directed bool) []n
 		}
 		ordered[i].U, ordered[i].V = u, v
 	}
-	slices.SortFunc(ordered, func(a, b networkEdge) int {
+	slices.SortFunc(ordered, func(a, b edge) int {
 		return cmp.Or(cmp.Compare(a.U, b.U), cmp.Compare(a.V, b.V))
 	})
 	return ordered
@@ -37,7 +38,7 @@ func orderedNetworkEdges(names []string, edges []networkEdge, directed bool) []n
 
 // Add deleted edges back in reverse order. Roots store negative component sizes.
 // A reciprocal arc rejoins vertices already connected by its surviving counterpart.
-func edgeRemovalCurve(parent []int, order []networkEdge, points []networkRemovalPoint) []float64 {
+func edgeRemovalCurve(parent []int, order []edge, points []RemovalPoint) []float64 {
 	for i := range parent {
 		parent[i] = -1
 	}
@@ -72,36 +73,29 @@ func edgeRemovalCurve(parent []int, order []networkEdge, points []networkRemoval
 	return curve
 }
 
-func networkBudget(k, m int) int {
-	if k == 0 {
-		return max(1, m/10)
-	}
-	return k
-}
-
-func runEdgeIntervention(ctx context.Context, names []string, edges []networkEdge, directed, weighted bool, budget int) ([]networkRemovalPoint, string, error) {
+func runEdgeIntervention(ctx context.Context, names []string, edges []edge, directed, weighted bool, budget int) ([]RemovalPoint, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
 	const heading = "## 同预算删边实验\n\n"
 	n, m := len(names), len(edges)
 	if budget < 0 || budget > m || m == 0 {
-		return nil, "", networkInputError("删边预算须在 1 至有效边数之间，留空使用默认值。")
+		return nil, "", errors.New("删边预算须在 1 至有效边数之间，留空使用默认值。")
 	}
-	if n > 20_000 || m > 100_000 {
+	if !baselineEligible(n, m) {
 		return nil, heading + "超过 2 万个节点或 10 万条有效边，已跳过删边实验。\n", nil
 	}
 	budgetRule := "用户指定"
 	if budget == 0 {
-		budget = networkBudget(budget, m)
+		budget = defaultBudget(m)
 		budgetRule = "默认 max(1, ⌊E/10⌋)"
 	}
 	steps := min(10, budget)
-	points := make([]networkRemovalPoint, steps+1)
+	points := make([]RemovalPoint, steps+1)
 	for i := range points {
 		points[i].K = i * budget / steps
 	}
-	frame := orderedNetworkEdges(names, edges, directed)
+	frame := orderedEdges(names, edges, directed)
 	out, in := make([]int, n), make([]int, n)
 	for _, e := range frame {
 		out[e.U]++
@@ -113,7 +107,7 @@ func runEdgeIntervention(ctx context.Context, names []string, edges []networkEdg
 	}
 	order := slices.Clone(frame)
 	parent := make([]int, n)
-	slices.SortStableFunc(order, func(a, b networkEdge) int {
+	slices.SortStableFunc(order, func(a, b edge) int {
 		return cmp.Compare(out[b.U]*in[b.V], out[a.U]*in[a.V])
 	})
 	for i, y := range edgeRemovalCurve(parent, order, points) {
@@ -121,7 +115,7 @@ func runEdgeIntervention(ctx context.Context, names []string, edges []networkEdg
 	}
 	if weighted {
 		copy(order, frame)
-		slices.SortStableFunc(order, func(a, b networkEdge) int { return cmp.Compare(b.Weight, a.Weight) })
+		slices.SortStableFunc(order, func(a, b edge) int { return cmp.Compare(b.Weight, a.Weight) })
 		for i, y := range edgeRemovalCurve(parent, order, points) {
 			points[i].Weight = y
 		}
