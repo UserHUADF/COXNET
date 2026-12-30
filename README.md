@@ -261,15 +261,15 @@ $env:RESEARCH_COMPUTE_NODE_TOKEN = "your-strong-random-token"
 
 ### 本机单文件发布包实测摘要
 
-2026 年 12 月 30 日在 Windows x64 的独立临时目录中测试，使用 SQLite 第 73 版结构。可查看[测试方法和原始数据](./docs/acceptance.md#本机包实测)或[自行复测](./docs/verification.md#复测单文件程序)。
+2026 年 12 月 31 日在 Windows x64 的独立临时目录中测试，使用 SQLite 第 73 版结构。可查看[测试方法和原始数据](./docs/acceptance.md#本机包实测)或[自行复测](./docs/verification.md#复测单文件程序)。
 
 | 指标 | 实测值 | 目标预算 |
 | --- | ---: | ---: |
 | 单可执行文件体积（内嵌前端 + PDF.js） | **25.40 MiB**（便携 ZIP 11.28 MiB） | ≤ 60 MiB |
 | 首页 HTML、入口脚本、预加载脚本和 CSS 逐文件 gzip | **116.04 KiB** | ≤ 450 KiB |
-| 空库启动至 `/api/v1/health` 200（P95） | **264.33 ms**（历史库 104.36 ms） | ≤ 3,000 ms |
-| 本地核心接口交互延迟（60 次 P95） | **10.10 ms** | ≤ 300 ms |
-| 服务进程静置常驻内存 | **18.56 MiB** | ≤ 128 MiB |
+| 空库启动至 `/api/v1/health` 200（P95） | **308.70 ms**（历史库 138.90 ms） | ≤ 3,000 ms |
+| 本地核心接口交互延迟（60 次 P95） | **11.76 ms** | ≤ 300 ms |
+| 服务进程静置常驻内存 | **18.45 MiB** | ≤ 128 MiB |
 
 ---
 

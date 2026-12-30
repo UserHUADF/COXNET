@@ -20,7 +20,7 @@ node scripts/verify.mjs
 
 临时服务使用隔离的环境，无需模型密钥。测试套件中的部分集成用例会根据已安装组件决定是否运行。可用 `go test -count=1 -v ./...` 查看跳过原因。验证真实的 Python 脚本执行、Word 导出和中文 PDF 时，按测试提示分别设置 `SCRIPT_RUN_TEST_PYTHON`、`WORDEXPORT_TEST_PYTHON` 和 `SOFTWARE_PDF_TEST_FONT`。
 
-[GitHub Actions 工作流](../.github/workflows/ci.yml) 在推送、拉取请求和手动触发时分别运行 Ubuntu 与 Windows 检查。两个平台独立报告结果。工作流只读取仓库，不发布构建产物。
+[GitHub Actions 工作流](../.github/workflows/ci.yml) 在推送、拉取请求和手动触发时分别运行 Ubuntu 与 Windows 检查。两个平台独立报告结果。Windows 还会执行便携包构建并核对 ZIP 内容。工作流只读取仓库，不发布构建产物。
 
 ## 生成可导入的教学项目
 
@@ -49,6 +49,8 @@ node scripts/benchmark.mjs
 go build -tags embedweb -buildvcs=false -trimpath -ldflags "-s -w" -o ./dist/research-agent ./cmd/research-agent
 node scripts/benchmark.mjs
 ```
+
+[仓库换行规则](../.gitattributes)将嵌入资源、示例 CSV 和编译输入固定为 LF，避免 Git 的 Windows 自动换行转换改变文件摘要。打包脚本单独为 `start.cmd` 和说明文件生成 CRLF，并固定 ZIP 条目的时间。复核发布包时，请使用相同的 Go、Node.js、pnpm 和依赖版本。若旧工作目录保留了先前的换行格式，可在干净检出目录或源码 ZIP 的解压目录中构建。
 
 基准脚本把可执行文件复制到独立临时目录，每次使用随机回环端口。它测量 10 次新空库启动、10 次同一历史库重启、各 20 次建项、写稿和查询。每次重启都核对第 5 版稿件的编号和正文。输出为 JSON，时间单位为毫秒，大小单位为字节。分位数按排序后向上取整的位置计算。启动计时从创建进程开始，至健康检查返回并解析成功为止。测试不会清除操作系统文件缓存。
 

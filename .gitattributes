@@ -1,0 +1,11 @@
+# A checkout on Windows and the source ZIP must feed the same bytes to
+# Go, go:embed, Vite raw imports and the offline network example.
+*.go text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf
+internal/workbench/prompts/*.md text eol=lf
+internal/wordexport/export_docx.py text eol=lf
+web/** text=auto eol=lf
+web/public/*.png -text -eol
+docs/assets/network-example.csv text eol=lf
+scripts/*.mjs text eol=lf

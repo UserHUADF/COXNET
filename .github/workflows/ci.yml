@@ -32,3 +32,6 @@ jobs:
           cache: true
           cache_dependency_path: web/pnpm-lock.yaml
       - run: node scripts/verify.mjs
+      - name: Build and check portable Windows ZIP
+        if: runner.os == 'Windows'
+        run: node scripts/package-windows.mjs

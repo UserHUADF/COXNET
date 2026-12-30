@@ -257,15 +257,15 @@ RESEARCH_COMPUTE_NODE_TOKEN="your-strong-random-token" \
 
 ### Measured Single-Binary Performance (Windows x64)
 
-Measured on December 30, 2026 in a temporary directory using schema v73. See the [benchmark details](./docs/acceptance.md#本机包实测) or run `node scripts/benchmark.mjs` after building the embedded executable.
+Measured on December 31, 2026 in a temporary directory using schema v73. See the [benchmark details](./docs/acceptance.md#本机包实测) or run `node scripts/benchmark.mjs` after building the embedded executable.
 
 | Metric | Measured | Target Budget |
 | --- | ---: | ---: |
 | Embedded executable | **25.40 MiB** (portable ZIP 11.28 MiB) | ≤ 60 MiB |
 | Initial HTML, entry script, module preloads and CSS, gzipped separately | **116.04 KiB** | ≤ 450 KiB |
-| Empty database to `/api/v1/health` 200 (P95) | **264.33 ms** (existing database 104.36 ms) | ≤ 3,000 ms |
-| Local API latency (60 requests, P95) | **10.10 ms** | ≤ 300 ms |
-| Idle process working set | **18.56 MiB** | ≤ 128 MiB |
+| Empty database to `/api/v1/health` 200 (P95) | **308.70 ms** (existing database 138.90 ms) | ≤ 3,000 ms |
+| Local API latency (60 requests, P95) | **11.76 ms** | ≤ 300 ms |
+| Idle process working set | **18.45 MiB** | ≤ 128 MiB |
 
 ---
 
